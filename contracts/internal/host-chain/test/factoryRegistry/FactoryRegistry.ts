@@ -549,20 +549,23 @@ describe("FactoryRegistry", function () {
       expect(await registry.treeSizeOf(factory.address)).to.equal(3n);
     });
 
-    it("refuses an address outside the factory's tree, so a revoker key cannot cut other entries", async function () {
-      const { tm, registry, owner, factory, outsider, otherFactory } = await tree();
+    it("skips addresses outside the factory's tree, so a revoker key cannot cut other entries", async function () {
+      const { tm, registry, owner, factory, sub, outsider, otherFactory } = await tree();
       await tm.connect(owner).addToAccessList([outsider.address]); // listed by hand
       await registry.connect(owner).approveFactory(otherFactory.address, 0);
-      await expect(registry.connect(owner).suspend(factory.address, [outsider.address])).to.be.revertedWithCustomError(
-        registry,
-        "NotRegistered",
-      );
-      await expect(registry.connect(owner).suspend(factory.address, [otherFactory.address])).to.be.revertedWithCustomError(
-        registry,
-        "NotUnderFactory",
-      );
+      await registry.connect(owner).suspend(factory.address, [outsider.address, otherFactory.address, sub.address]);
       expect(await tm.accessList(outsider.address)).to.equal(true);
       expect(await tm.accessList(otherFactory.address)).to.equal(true);
+      expect(await tm.accessList(sub.address)).to.equal(false);
+    });
+
+    it("lands even if the partner unregisters an address of the batch first, so it cannot block the cut-off", async function () {
+      const { tm, registry, owner, factory, sub, worker } = await tree();
+      await registry.connect(factory).unregister(sub.address); // front-runs the pending batch
+      await registry.connect(owner).suspend(factory.address, [factory.address, sub.address, worker.address]);
+      expect(await registry.isSuspended(factory.address)).to.equal(true);
+      expect(await tm.accessList(factory.address)).to.equal(false);
+      expect(await tm.accessList(worker.address)).to.equal(false);
     });
 
     it("blocks adoption into a suspended tree, but still lets contracts unregister", async function () {
@@ -590,6 +593,7 @@ describe("FactoryRegistry", function () {
         .withArgs(factory.address, owner.address);
       expect(await registry.isSuspended(factory.address)).to.equal(false);
       expect(await tm.accessList(factory.address)).to.equal(true); // never taken off here
+      await expect(registry.connect(owner).resume(factory.address)).not.to.emit(registry, "FactoryResumed"); // no change
       await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
     });
   });

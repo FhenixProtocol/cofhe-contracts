@@ -54,8 +54,6 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
 
     /// @notice adopt() or adoptFactories() got an address that is not on the TaskManager list.
     error MustBeOnAccessList();
-    /// @notice suspend() got an address that is not the given factory or below it.
-    error NotUnderFactory();
 
     /// @dev 30 bytes, one storage slot.
     struct Node {
@@ -154,19 +152,16 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         address[] memory removed = new address[](isRoot ? uint256(t.treeSize) + 1 : _count(target));
 
         if (!isRoot) _removeFromParent(t.parent, t.index);
-        uint256 count = _collect(target, removed, 0);
-        // slither-disable-next-line assembly
-        assembly {
-            mstore(removed, count)
-        }
-        if (!isRoot) $.nodes[root].treeSize -= uint16(count);
+        // Sized exactly, so an off-by-one in either count reverts here instead of passing silently.
+        _collect(target, removed, 0);
+        if (!isRoot) $.nodes[root].treeSize -= uint16(removed.length);
 
         $.taskManager.removeFromAccessList(removed);
-        emit Unregistered(target, msg.sender, count);
+        emit Unregistered(target, msg.sender, removed.length);
     }
 
-    /// @notice Stops `factory`'s tree from registering and takes `accounts` off the TaskManager list.
-    ///         Their registry entries stay, so a resume plus re-listing restores the tree as it was.
+    /// @notice Stops `factory`'s tree from registering and takes those of `accounts` that are in its
+    ///         tree off the TaskManager list; the others are skipped. Their registry entries stay, so the tree can be restored: resume, then re-list its contracts.
     /// @dev    For a tree too large to unregister in one transaction: the first call closes
     ///         registration, and later calls take the rest off the list in batches. `accounts` may
     ///         include the factory itself.
@@ -178,19 +173,29 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
             f.suspended = true;
             emit FactorySuspended(factory, msg.sender);
         }
+        // Addresses outside the tree are skipped, not reverted on: the partner sees a pending batch and
+        // could otherwise unregister or move one address in it to make the whole batch fail. Hand-listed
+        // entries are never forwarded, so a revoker key stays limited to the trees.
+        address[] memory members = new address[](accounts.length);
+        uint256 n = 0;
         for (uint256 i = 0; i < accounts.length; i++) {
-            // Keeps a revoker key to the trees: entries Fhenix listed by hand are not its to remove.
-            if (_rootOf(accounts[i]) != factory) revert NotUnderFactory();
+            address a = accounts[i];
+            if ($.nodes[a].parent != address(0) && _rootOf(a) == factory) members[n++] = a;
         }
-        $.taskManager.removeFromAccessList(accounts);
+        // slither-disable-next-line assembly
+        assembly {
+            mstore(members, n)
+        }
+        $.taskManager.removeFromAccessList(members);
     }
 
-    /// @notice Lets `factory`'s tree register again. Suspended contracts stay off the list until
-    ///         Fhenix adds them back.
+    /// @notice Lets `factory`'s tree register again. Suspended contracts stay off the list until they
+    ///         are re-listed; a re-listed contract can register below it again, as any listed node can.
     /// @dev    FACTORY_APPROVER_ROLE, not REVOKER_ROLE: reopening gives power back.
     function resume(address factory) external onlyRole(FACTORY_APPROVER_ROLE) {
         Node storage f = _s().nodes[factory];
         if (f.parent != address(this)) revert NotRegistered();
+        if (!f.suspended) return;
         f.suspended = false;
         emit FactoryResumed(factory, msg.sender);
     }

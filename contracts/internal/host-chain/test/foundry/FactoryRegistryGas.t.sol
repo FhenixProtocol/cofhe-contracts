@@ -226,13 +226,13 @@ contract FactoryRegistryDeepTreeGas is RegistryGasBase {
     }
 }
 
-/// @dev One batch of the suspend path: the size the revoke task sends per transaction.
+/// @dev One suspend batch, larger than task:suspendFactory's default of 1,300, to show the margin.
 contract FactoryRegistrySuspendGas is RegistryGasBase {
     function workersEach() internal pure override returns (uint256) {
         return 1_400;
     }
 
-    function test_suspend_batch_1500() public {
+    function test_suspend_batch_1400() public {
         address[] memory batch = new address[](1_400);
         batch[0] = F;
         for (uint256 i = 1; i < 1_400; i++) batch[i] = addr(i);
