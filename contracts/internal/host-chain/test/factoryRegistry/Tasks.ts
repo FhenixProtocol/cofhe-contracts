@@ -366,7 +366,7 @@ describe("FactoryRegistry tasks", function () {
     expect(logs).to.match(/0 contracts on the list - nothing to do/);
   });
 
-  it("writes only the first batch as a Safe file, because it must freeze the tree before the rest is listed", async function () {
+  it("with a Safe, writes batch 1 alone, then every remaining batch in one run once batch 1 has executed", async function () {
     const { tm, registry, owner, factory, all } = await suspendableTree();
     const safe = ethers.Wallet.createRandom().address;
     await (await registry.connect(owner).grantRole(await registry.REVOKER_ROLE(), safe)).wait();
@@ -376,11 +376,24 @@ describe("FactoryRegistry tasks", function () {
 
     const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
     expect(logs).to.match(/Execute batch 1 first/);
-    const batch = JSON.parse(fs.readFileSync(`${out}-1.json`, "utf8"));
-    expect(batch.transactions).to.have.length(1);
+    const first = JSON.parse(fs.readFileSync(`${out}-1.json`, "utf8")).transactions;
+    expect(first).to.have.length(1);
+    expect(first[0].data).to.equal(registry.interface.encodeFunctionData("suspend", [factory.address, [factory.address]]));
     expect(fs.existsSync(`${out}-2.json`)).to.equal(false);
-    expect(await registry.isSuspended(factory.address)).to.equal(false);
     for (const a of all) expect(await tm.accessList(a)).to.equal(true);
+
+    // The Safe executes batch 1.
+    await hre.network.provider.send("hardhat_impersonateAccount", [safe]);
+    await hre.network.provider.send("hardhat_setBalance", [safe, "0xde0b6b3a7640000"]);
+    const signer = await ethers.getSigner(safe);
+    await (await signer.sendTransaction({ to: first[0].to, data: first[0].data })).wait();
+    expect(await registry.isSuspended(factory.address)).to.equal(true);
+
+    // The 5 contracts left, in batches of 3: both files in one run.
+    await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    expect(JSON.parse(fs.readFileSync(`${out}-2.json`, "utf8")).transactions).to.have.length(1);
+    expect(fs.existsSync(`${out}-3.json`)).to.equal(true);
+    expect(fs.existsSync(`${out}-4.json`)).to.equal(false);
   });
 
   it("resumes a suspended factory once, so its tree can register again", async function () {

@@ -146,13 +146,15 @@ npx hardhat task:suspendFactory --network <network> --factory <factory>
 ```
 
 1. The task walks the factory's tree and keeps the contracts still on the list. It sends nothing for this.
-2. Batch 1 holds the factory itself. From that block, no contract in the tree can register.
+2. Batch 1 holds only the factory. From that block, no contract in the tree can register, and the factory loses access.
 3. The task walks the tree again, now frozen, and sends the rest in batches of 1,300.
 4. Run it again to check. It ends with `0 contracts on the list`.
 
-With a Safe batch file, the first run writes only batch 1. Execute it, then run the task again: it writes the remaining batches, one file each. Execute them in order.
+With a Safe batch file, the first run writes only batch 1. Execute it, then run the task again: it writes all the remaining batches, one file each (`--out` or `SAFE_BATCH_OUT` is the name prefix). Execute them in order.
 
-The registry entries stay. To restore the factory, run `task:resumeFactory`, then re-list its contracts with `task:addToAccessList`. To free the addresses for reuse, unregister them.
+A partner cannot make a batch fail: `suspend` skips any address that left the tree in the meantime.
+
+The registry entries stay. To restore the factory, run `task:resumeFactory`, then re-list its contracts with `task:addToAccessList`. Take the addresses from `childCount` and `childrenOf`. A re-listed contract can register below it again. To free the addresses for reuse, unregister them, branch by branch for a tree of more than about 500.
 
 ## Stop the registry in an emergency
 
