@@ -36,9 +36,15 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
 
     /// @inheritdoc IFactoryRegistry
     uint256 public constant MAX_DEPTH = 8;
+    /// @notice The tree limit of a factory approved with limit 0. About 500 contracts unregister in one
+    ///         Ethereum transaction (~11.4M gas in the worst shape, see test/foundry); a factory with a
+    ///         higher limit is cut off with suspend.
+    uint16 public constant DEFAULT_TREE_LIMIT = 500;
 
-    /// @notice A factory was approved as the root of a new tree.
-    event FactoryApproved(address indexed factory);
+    /// @notice A factory was approved as the root of a new tree that can hold `treeLimit` contracts.
+    event FactoryApproved(address indexed factory, uint256 treeLimit);
+    /// @notice `factory`'s tree can now hold `treeLimit` contracts.
+    event TreeLimitSet(address indexed factory, uint256 treeLimit);
     /// @notice The registry now writes to `current` instead of `previous`.
     event TaskManagerSet(address indexed previous, address indexed current);
     /// @notice `factory`'s tree can register nothing until resume.
@@ -51,13 +57,14 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
     /// @notice suspend() got an address that is not the given factory or below it.
     error NotUnderFactory();
 
-    /// @dev 28 bytes, one storage slot.
+    /// @dev 30 bytes, one storage slot.
     struct Node {
         address parent; // zero: not registered; this registry: an approved factory (a root)
         uint8 depth; // levels below the root
         uint32 index; // position in the parent's child list, for swap-and-pop
         uint16 treeSize; // live contracts below a root; unused on other nodes
         bool suspended; // on a root: its tree can register nothing; unused on other nodes
+        uint16 treeLimit; // on a root: most live contracts below it; 0 means DEFAULT_TREE_LIMIT
     }
 
     /// @custom:storage-location erc7201:cofhe.storage.FactoryRegistry
@@ -91,20 +98,31 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         _setTaskManager(id);
     }
 
-    /// @notice Makes `factory` the root of a new tree and gives it FHE access.
-    function approveFactory(address factory) external onlyRole(FACTORY_APPROVER_ROLE) {
-        _makeRoot(factory, false);
+    /// @notice Makes `factory` the root of a new tree and gives it FHE access. Its tree can hold
+    ///         `treeLimit` contracts; 0 means DEFAULT_TREE_LIMIT.
+    function approveFactory(address factory, uint16 treeLimit) external onlyRole(FACTORY_APPROVER_ROLE) {
+        _makeRoot(factory, false, treeLimit);
         address[] memory one = new address[](1);
         one[0] = factory;
         _s().taskManager.addToAccessList(one);
     }
 
-    /// @notice Makes addresses that are already on the TaskManager list approved factories (roots).
-    ///         The list does not change, so they keep FHE access without a gap.
+    /// @notice Makes addresses that are already on the TaskManager list approved factories (roots),
+    ///         each with `treeLimit` (0 means DEFAULT_TREE_LIMIT). The list does not change, so they
+    ///         keep FHE access without a gap.
     /// @dev    For migrating factories added by hand. Approve only factories you would approve with
     ///         approveFactory: a root can register contracts.
-    function adoptFactories(address[] calldata factories) external onlyRole(FACTORY_APPROVER_ROLE) {
-        for (uint256 i = 0; i < factories.length; i++) _makeRoot(factories[i], true);
+    function adoptFactories(address[] calldata factories, uint16 treeLimit) external onlyRole(FACTORY_APPROVER_ROLE) {
+        for (uint256 i = 0; i < factories.length; i++) _makeRoot(factories[i], true, treeLimit);
+    }
+
+    /// @notice Changes how many contracts `factory`'s tree can hold; 0 means DEFAULT_TREE_LIMIT.
+    /// @dev    A limit below the current size only stops new registrations; nothing is removed.
+    function setTreeLimit(address factory, uint16 treeLimit) external onlyRole(FACTORY_APPROVER_ROLE) {
+        Node storage f = _s().nodes[factory];
+        if (f.parent != address(this)) revert NotRegistered();
+        f.treeLimit = treeLimit;
+        emit TreeLimitSet(factory, _limit(treeLimit));
     }
 
     /// @notice Moves addresses that are already on the TaskManager list below `parent`. The list does
@@ -182,6 +200,11 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         return _s().nodes[factory].suspended;
     }
 
+    /// @inheritdoc IFactoryRegistry
+    function treeLimitOf(address root) external view returns (uint256) {
+        return _limit(_s().nodes[root].treeLimit);
+    }
+
     /// @notice The number of contracts registered directly below `node`.
     function childCount(address node) external view returns (uint256) {
         return _s().childrenOf[node].length;
@@ -221,10 +244,21 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         emit TaskManagerSet(previous, address($.taskManager));
     }
 
-    function _makeRoot(address account, bool listed) private {
+    function _makeRoot(address account, bool listed, uint16 treeLimit) private {
         _checkNewNode(account, listed);
-        _s().nodes[account] = Node({parent: address(this), depth: 0, index: 0, treeSize: 0, suspended: false});
-        emit FactoryApproved(account);
+        _s().nodes[account] = Node({
+            parent: address(this),
+            depth: 0,
+            index: 0,
+            treeSize: 0,
+            suspended: false,
+            treeLimit: treeLimit
+        });
+        emit FactoryApproved(account, _limit(treeLimit));
+    }
+
+    function _limit(uint16 treeLimit) private pure returns (uint256) {
+        return treeLimit == 0 ? DEFAULT_TREE_LIMIT : treeLimit;
     }
 
     /// @dev Writes `children` below `parent` without touching the TaskManager list.
@@ -240,8 +274,8 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         Node storage rootNode = $.nodes[root];
         if (rootNode.suspended) revert FactoryIsSuspended();
         uint256 size = rootNode.treeSize + children.length;
-        // The only size limit: treeSize must not wrap.
-        if (size > type(uint16).max) revert TreeFull();
+        // Never above 65,535 either, so treeSize cannot wrap.
+        if (size > _limit(rootNode.treeLimit)) revert TreeFull();
         rootNode.treeSize = uint16(size);
 
         address[] storage list = $.childrenOf[parent];
@@ -249,7 +283,14 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         for (uint256 i = 0; i < children.length; i++) {
             address child = children[i];
             _checkNewNode(child, listed);
-            $.nodes[child] = Node({parent: parent, depth: depth, index: uint32(list.length), treeSize: 0, suspended: false});
+            $.nodes[child] = Node({
+                parent: parent,
+                depth: depth,
+                index: uint32(list.length),
+                treeSize: 0,
+                suspended: false,
+                treeLimit: 0
+            });
             list.push(child);
             emit Registered(child, parent, root);
         }

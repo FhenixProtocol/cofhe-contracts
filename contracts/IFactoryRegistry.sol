@@ -28,7 +28,7 @@ interface IFactoryRegistry {
     error AlreadyOnAccessList();
     /// @notice The child would sit more than `MAX_DEPTH` levels below its approved factory.
     error MaxDepthExceeded();
-    /// @notice The approved factory's tree would hold more than 65,535 live contracts.
+    /// @notice The approved factory's tree would hold more live contracts than its limit (`treeLimitOf`).
     error TreeFull();
     /// @notice Fhenix suspended this approved factory's tree, so no contract in it can register.
     error FactoryIsSuspended();
@@ -51,6 +51,10 @@ interface IFactoryRegistry {
 
     /// @notice The live contracts below the approved factory `root`.
     function treeSizeOf(address root) external view returns (uint256);
+
+    /// @notice The most live contracts the approved factory `root` can hold, set by Fhenix (500 by
+    ///         default, at most 65,535).
+    function treeLimitOf(address root) external view returns (uint256);
 
     /// @notice Whether Fhenix suspended the approved factory `factory`. While suspended, its tree
     ///         can register nothing.
