@@ -42,7 +42,8 @@ interface IFactoryRegistry {
 
     /// @notice Removes `target` and every contract below it from the registry and from the CoFHE
     ///         access list.
-    /// @dev    Allowed for `target` itself, any contract above it, or a Fhenix revoker.
+    /// @dev    Allowed for `target` itself, any contract above it, or a Fhenix revoker. About 500
+    ///         contracts fit in one transaction: unregister a larger tree branch by branch.
     function unregister(address target) external;
 
     /// @notice The place of `account` in its tree. `parent == address(0)` means not registered.
