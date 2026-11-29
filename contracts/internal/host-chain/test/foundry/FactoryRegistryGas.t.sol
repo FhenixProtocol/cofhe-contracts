@@ -100,7 +100,7 @@ abstract contract RegistryGasBase {
             address(new ERC1967Proxy(address(impl), abi.encodeCall(FactoryRegistry.initialize, (address(this), 0))))
         );
         tm.setListManager(address(reg));
-        reg.approveFactory(F);
+        reg.approveFactory(F, type(uint16).max); // the gas trees go past the default limit
 
         uint256 m = managers();
         if (m == 0) {
