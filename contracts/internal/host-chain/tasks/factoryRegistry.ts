@@ -314,12 +314,21 @@ task("task:grantRegistryRole", "Grant the TaskManager's ACCESS_LIST_MANAGER_ROLE
     console.log(chalk.green(`The registry ${address} now holds ACCESS_LIST_MANAGER_ROLE.`));
   });
 
+const LIMIT_HELP = "Most contracts in the factory's tree: 0 means the default 500, at most 65535";
+
+function treeLimit(raw: number): number {
+  if (!Number.isInteger(raw) || raw < 0 || raw > 65_535) throw new Error(`--limit must be 0 (the default 500) to 65535, got ${raw}.`);
+  return raw;
+}
+
 task("task:approveFactory", "Approve a factory as the root of a new tree in the FactoryRegistry")
   .addParam("factory", "The factory address")
+  .addOptionalParam("limit", LIMIT_HELP, 0, types.int)
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
   .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers } = hre;
     const factory = ethers.getAddress(taskArguments.factory);
+    const limit = treeLimit(taskArguments.limit);
     if (factory === ethers.ZeroAddress) throw new Error("refusing to approve address(0).");
     const { registry, address } = await requireRegistry(hre);
     const tmAddress = await resolveTaskManager(hre);
@@ -337,7 +346,8 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
             `Add it back with task:addToAccessList --accounts ${factory}.`,
         );
       }
-      console.log(chalk.green(`${factory} is already an approved factory - nothing to do.`));
+      console.log(chalk.green(`${factory} is already an approved factory, limit ${await registry.treeLimitOf(factory)} - nothing to do.`));
+      console.log(chalk.dim("To change its limit, run task:setTreeLimit."));
       return;
     }
     if ((await ethers.provider.getCode(factory)) === "0x") {
@@ -369,8 +379,8 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
     }
     calls.push({
       to: address,
-      data: registry.interface.encodeFunctionData("approveFactory", [factory, 0]),
-      what: `approveFactory(${factory})`,
+      data: registry.interface.encodeFunctionData("approveFactory", [factory, limit]),
+      what: `approveFactory(${factory}, limit ${limit || "default 500"})`,
     });
 
     const sender = await resolveSender(hre, registry, roles, `FactoryRegistry ${address}`);
@@ -399,9 +409,13 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
 task("task:adoptIntoRegistry", "Move addresses already on the TaskManager list into a FactoryRegistry tree")
   .addParam("accounts", "Comma-separated addresses, all already on the TaskManager list")
   .addOptionalParam("parent", "The registered parent; omit to adopt the accounts as approved factories")
+  .addOptionalParam("limit", `${LIMIT_HELP}. Only without --parent`, 0, types.int)
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
   .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers } = hre;
+    const limit = treeLimit(taskArguments.limit);
+    // Contracts adopted below a parent count toward their factory's limit; they have none of their own.
+    if (taskArguments.parent && limit !== 0) throw new Error("--limit applies to factories only: omit --parent, or omit --limit.");
     const { registry, address } = await requireRegistry(hre);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
@@ -438,9 +452,11 @@ task("task:adoptIntoRegistry", "Move addresses already on the TaskManager list i
 
     const asRoots = parent === address;
     const data = asRoots
-      ? registry.interface.encodeFunctionData("adoptFactories", [todo, 0])
+      ? registry.interface.encodeFunctionData("adoptFactories", [todo, limit])
       : registry.interface.encodeFunctionData("adopt", [parent, todo]);
-    const what = asRoots ? `adoptFactories(${todo.length} accounts)` : `adopt(${parent}, ${todo.length} accounts)`;
+    const what = asRoots
+      ? `adoptFactories(${todo.length} accounts, limit ${limit || "default 500"})`
+      : `adopt(${parent}, ${todo.length} accounts)`;
     const sender = await resolveSender(
       hre,
       registry,
@@ -698,6 +714,38 @@ task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering
       throw new Error(`The transactions executed but contracts of ${factory} are still on the list. Re-run this task.`);
     }
     console.log(chalk.green(`${factory}: suspended, 0 contracts on the list.`));
+  });
+
+task("task:setTreeLimit", "Change how many contracts an approved factory's tree can hold")
+  .addParam("factory", "The approved factory")
+  .addParam("limit", LIMIT_HELP, undefined, types.int)
+  .addOptionalParam("out", "Path for the Safe batch file, when one is written")
+  .setAction(async function (taskArguments: TaskArguments, hre) {
+    const { ethers } = hre;
+    const factory = ethers.getAddress(taskArguments.factory);
+    const limit = treeLimit(taskArguments.limit);
+    const effective = BigInt(limit || 500);
+    const { registry, address } = await requireRegistry(hre);
+    if ((await registry.nodeOf(factory))[0] !== address) throw new Error(`${factory} is not an approved factory in ${address}.`);
+    if ((await registry.treeLimitOf(factory)) === effective) {
+      console.log(chalk.green(`${factory}: limit already ${effective} - nothing to do.`));
+      return;
+    }
+    const size: bigint = await registry.treeSizeOf(factory);
+    if (size > effective) console.log(chalk.yellow(`${factory} already holds ${size}: it can register nothing until it is below ${effective}.`));
+    const sender = await resolveSender(
+      hre,
+      registry,
+      [{ role: await registry.FACTORY_APPROVER_ROLE(), name: "FACTORY_APPROVER_ROLE" }],
+      `FactoryRegistry ${address}`,
+    );
+    const data = registry.interface.encodeFunctionData("setTreeLimit", [factory, limit]);
+    const meta = { slug: "set-tree-limit", name: "CoFHE - set a factory's tree limit", taskName: "task:setTreeLimit" };
+    if (!(await send(hre, sender, [{ to: address, data, what: `setTreeLimit(${factory}, ${limit})` }], meta, taskArguments.out))) return;
+    if (!(await settled(hre, async () => (await registry.treeLimitOf(factory)) === effective))) {
+      throw new Error(`The transaction executed but ${factory}'s limit is not ${effective}.`);
+    }
+    console.log(chalk.green(`${factory}: limit ${effective}.`));
   });
 
 task("task:resumeFactory", "Let a suspended factory's tree register again (its contracts stay off the list)")

@@ -393,4 +393,23 @@ describe("FactoryRegistry tasks", function () {
     // Its contracts stay off the list until re-listed, so they cannot register either.
     await expectRejection(registry.connect(worker).register.staticCall([ethers.Wallet.createRandom().address]), /CallerNotOnAccessList/);
   });
+
+  it("sets a factory's tree limit at approval, at adoption, and later", async function () {
+    const { tm, owner, factory, other, worker } = await loadFixture(fixture);
+    const registry = await ready();
+    await expectRejection(hre.run("task:approveFactory", { factory: factory.address, limit: 65_536 }), /--limit must be 0/);
+    await hre.run("task:approveFactory", { factory: factory.address, limit: 65_535 });
+    expect(await registry.treeLimitOf(factory.address)).to.equal(65_535n);
+
+    await (await tm.connect(owner).addToAccessList([other.address, worker.address])).wait();
+    await expectRejection(hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address, limit: 10 }), /factories only/);
+    await hre.run("task:adoptIntoRegistry", { accounts: other.address, limit: 10 });
+    expect(await registry.treeLimitOf(other.address)).to.equal(10n);
+
+    await hre.run("task:setTreeLimit", { factory: other.address, limit: 0 });
+    expect(await registry.treeLimitOf(other.address)).to.equal(500n);
+    const logs = await logsOf(() => hre.run("task:setTreeLimit", { factory: other.address, limit: 500 }));
+    expect(logs).to.match(/limit already 500 - nothing to do/);
+    await expectRejection(hre.run("task:setTreeLimit", { factory: worker.address, limit: 5 }), /not an approved factory/);
+  });
 });
