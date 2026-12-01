@@ -597,6 +597,41 @@ describe("FactoryRegistry", function () {
       await expect(registry.connect(owner).resume(factory.address)).not.to.emit(registry, "FactoryResumed"); // no change
       await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
     });
+
+    it("restores a suspended tree: relist the contracts, then resume puts the factory back so it registers at once", async function () {
+      const { tm, registry, owner, factory, sub, worker, worker2 } = await tree();
+      await registry.connect(owner).suspend(factory.address, [factory.address, sub.address, worker.address, worker2.address]);
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.be.reverted; // off the list and suspended
+
+      await expect(registry.connect(owner).relist(factory.address, [sub.address, worker.address, worker2.address]))
+        .to.emit(tm, "AccessGranted")
+        .withArgs(worker2.address);
+      expect(await tm.accessList(sub.address)).to.equal(true);
+      expect(await registry.isSuspended(factory.address)).to.equal(true); // relist does not reopen registration
+      await expect(registry.connect(sub).register(randomAddresses(1))).to.be.revertedWithCustomError(registry, "FactoryIsSuspended");
+
+      await registry.connect(owner).resume(factory.address);
+      expect(await tm.accessList(factory.address)).to.equal(true);
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
+    });
+
+    it("lets only FACTORY_APPROVER_ROLE relist, and only addresses in the factory's tree", async function () {
+      const { tm, registry, owner, factory, sub, outsider, otherFactory } = await tree();
+      await registry.connect(owner).suspend(factory.address, [sub.address]);
+      await registry.connect(owner).grantRole(await registry.REVOKER_ROLE(), outsider.address);
+      await expect(registry.connect(outsider).relist(factory.address, [sub.address]))
+        .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
+        .withArgs(outsider.address, await registry.FACTORY_APPROVER_ROLE());
+      await expect(registry.connect(owner).relist(sub.address, [sub.address])).to.be.revertedWithCustomError(registry, "NotRegistered");
+
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
+      await registry.connect(owner).suspend(otherFactory.address, [otherFactory.address]);
+      // A hand-picked address outside the tree, and another tree's factory, are skipped.
+      await registry.connect(owner).relist(factory.address, [outsider.address, otherFactory.address, sub.address]);
+      expect(await tm.accessList(outsider.address)).to.equal(false);
+      expect(await tm.accessList(otherFactory.address)).to.equal(false);
+      expect(await tm.accessList(sub.address)).to.equal(true);
+    });
   });
 
   describe("views", function () {
