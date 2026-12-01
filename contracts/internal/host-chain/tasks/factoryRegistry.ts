@@ -649,7 +649,8 @@ async function listedInTree(registry: any, tm: any, factory: string, blockTag: n
 
 task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering and take its contracts off the list in batches")
   .addParam("factory", "The approved factory")
-  .addOptionalParam("batch", "Contracts per transaction", 1_300, types.int)
+  // 500 fits any tree shape: the worst contract (depth 8, cold ancestors) costs ~27.5k gas, see test/foundry.
+  .addOptionalParam("batch", "Contracts per transaction", 500, types.int)
   .addFlag("yes", "Skip the confirmation prompt")
   .addOptionalParam("out", "Path prefix for the Safe batch files, when they are written")
   .setAction(async function (taskArguments: TaskArguments, hre) {
