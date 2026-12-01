@@ -1012,6 +1012,32 @@ export function shouldBehaveLikeCommitmentRegistry(): void {
       console.log(`    Gas per commitment: ${(Number(receipt.gasUsed) / 100).toFixed(0)}`);
     });
 
+    // blockchain-poster sends gas_limit = 150k + 80k × commitments (relayer.gas in the
+    // cofhe poster config) and never estimates. This budget is lower than that limit to
+    // leave room for Arbitrum's L1 data gas, which Hardhat does not charge. If a contract
+    // change breaks it, raise relayer.gas in cofhe before releasing the contract.
+    const POSTER_L2_GAS_BUDGET_BASE = 100_000n;
+    const POSTER_L2_GAS_BUDGET_PER_COMMITMENT = 60_000n;
+    // Hardhat caps one tx at 16,777,216 gas, so this is the largest batch that fits here;
+    // the poster's real maximum is larger.
+    const LARGEST_BATCH_UNDER_HARDHAT_TX_CAP = 300;
+
+    [1, 10, 100, LARGEST_BATCH_UNDER_HARDHAT_TX_CAP].forEach((batchSize) => {
+      it(`GAS: postCommitmentsSafe of ${batchSize} stays within the blockchain-poster budget`, async function () {
+        const handles = Array.from({ length: batchSize }, () => randomBytes32());
+        const commitHashes = Array.from({ length: batchSize }, () => randomBytes32());
+        const registryAsPoster = this.registry.connect(this.poster);
+
+        const tx = await registryAsPoster.postCommitmentsSafe(VERSION_1, handles, commitHashes);
+        const receipt = await tx.wait();
+
+        console.log(`    Gas used (postCommitmentsSafe, ${batchSize}): ${receipt.gasUsed.toString()}`);
+        expect(receipt.gasUsed).to.be.lessThanOrEqual(
+          POSTER_L2_GAS_BUDGET_BASE + POSTER_L2_GAS_BUDGET_PER_COMMITMENT * BigInt(batchSize),
+        );
+      });
+    });
+
     it("GAS: getCommitment read", async function () {
       const handle = randomBytes32();
       const commitHash = randomBytes32();
