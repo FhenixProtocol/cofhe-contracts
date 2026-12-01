@@ -226,7 +226,7 @@ contract FactoryRegistryDeepTreeGas is RegistryGasBase {
     }
 }
 
-/// @dev One suspend batch, larger than task:suspendFactory's default of 1,300, to show the margin.
+/// @dev A flat-tree suspend batch, to show the margin; task:suspendFactory sends 500, which fits any shape.
 contract FactoryRegistrySuspendGas is RegistryGasBase {
     function workersEach() internal pure override returns (uint256) {
         return 1_400;
