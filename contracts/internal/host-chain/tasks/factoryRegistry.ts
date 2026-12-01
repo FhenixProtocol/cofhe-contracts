@@ -766,6 +766,7 @@ task("task:resumeFactory", "Let a suspended factory's tree register again (its c
     const { ethers } = hre;
     const factory = ethers.getAddress(taskArguments.factory);
     const { registry, address } = await requireRegistry(hre);
+    if ((await registry.nodeOf(factory))[0] !== address) throw new Error(`${factory} is not an approved factory in ${address}.`);
     if (!(await registry.isSuspended(factory))) {
       console.log(chalk.green(`${factory} is not suspended - nothing to do.`));
       return;

@@ -404,6 +404,7 @@ describe("FactoryRegistry tasks", function () {
     expect(await registry.isSuspended(factory.address)).to.equal(false);
     const logs = await logsOf(() => hre.run("task:resumeFactory", { factory: factory.address }));
     expect(logs).to.match(/not suspended - nothing to do/);
+    await expectRejection(hre.run("task:resumeFactory", { factory: worker.address }), /not an approved factory/); // a mistyped address
     // Its contracts stay off the list until re-listed, so they cannot register either.
     await expectRejection(registry.connect(worker).register.staticCall([ethers.Wallet.createRandom().address]), /CallerNotOnAccessList/);
   });
