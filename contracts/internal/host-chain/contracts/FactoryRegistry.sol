@@ -174,30 +174,30 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
             f.suspended = true;
             emit FactorySuspended(factory, msg.sender);
         }
-        // Addresses outside the tree are skipped, not reverted on: the partner sees a pending batch and
-        // could otherwise unregister or move one address in it to make the whole batch fail. Hand-listed
-        // entries are never forwarded, so a revoker key stays limited to the trees.
-        address[] memory members = new address[](accounts.length);
-        uint256 n = 0;
-        for (uint256 i = 0; i < accounts.length; i++) {
-            address a = accounts[i];
-            if ($.nodes[a].parent != address(0) && _rootOf(a) == factory) members[n++] = a;
-        }
-        // slither-disable-next-line assembly
-        assembly {
-            mstore(members, n)
-        }
-        $.taskManager.removeFromAccessList(members);
+        $.taskManager.removeFromAccessList(_membersOf(factory, accounts));
     }
 
-    /// @notice Lets `factory`'s tree register again. Suspended contracts stay off the list until they
-    ///         are re-listed; a re-listed contract can register below it again, as any listed node can.
+    /// @notice Puts those of `accounts` that are in `factory`'s tree back on the TaskManager list; the
+    ///         others are skipped. The mirror of suspend: re-list a suspended tree in batches, then resume.
+    /// @dev    FACTORY_APPROVER_ROLE, not REVOKER_ROLE: it gives access back.
+    function relist(address factory, address[] calldata accounts) external onlyRole(FACTORY_APPROVER_ROLE) {
+        RegistryStorage storage $ = _s();
+        if ($.nodes[factory].parent != address(this)) revert NotRegistered();
+        $.taskManager.addToAccessList(_membersOf(factory, accounts));
+    }
+
+    /// @notice Lets `factory`'s tree register again and puts the factory back on the TaskManager list,
+    ///         so it can register at once. Re-list its other contracts with relist first.
     /// @dev    FACTORY_APPROVER_ROLE, not REVOKER_ROLE: reopening gives power back.
     function resume(address factory) external onlyRole(FACTORY_APPROVER_ROLE) {
-        Node storage f = _s().nodes[factory];
+        RegistryStorage storage $ = _s();
+        Node storage f = $.nodes[factory];
         if (f.parent != address(this)) revert NotRegistered();
         if (!f.suspended) return;
         f.suspended = false;
+        address[] memory one = new address[](1);
+        one[0] = factory;
+        $.taskManager.addToAccessList(one);
         emit FactoryResumed(factory, msg.sender);
     }
 
@@ -327,6 +327,24 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
             a = $.nodes[a].parent;
         }
         revert NotAllowed();
+    }
+
+    /// @dev The members of `factory`'s tree among `accounts`. Others are skipped, not reverted on: the
+    ///      partner sees a pending batch and could otherwise unregister or move one address in it to make
+    ///      the whole batch fail. Hand-listed entries are never returned, so the caller stays limited to
+    ///      the trees.
+    function _membersOf(address factory, address[] calldata accounts) private view returns (address[] memory members) {
+        RegistryStorage storage $ = _s();
+        members = new address[](accounts.length);
+        uint256 n = 0;
+        for (uint256 i = 0; i < accounts.length; i++) {
+            address a = accounts[i];
+            if ($.nodes[a].parent != address(0) && _rootOf(a) == factory) members[n++] = a;
+        }
+        // slither-disable-next-line assembly
+        assembly {
+            mstore(members, n)
+        }
     }
 
     function _rootOf(address account) private view returns (address) {
