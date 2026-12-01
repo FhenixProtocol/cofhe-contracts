@@ -307,6 +307,7 @@ describe("FactoryRegistry", function () {
       const { registry, owner, factory } = await loadFixture(deployFixture);
       await registry.connect(owner).approveFactory(factory.address, 0);
       expect(await registry.treeLimitOf(factory.address)).to.equal(500n);
+      expect(await registry.treeLimitOf(ethers.Wallet.createRandom().address)).to.equal(0n); // not a factory
       await setTreeSize(registry, factory.address, 499n);
       await expect(registry.connect(factory).register(randomAddresses(2))).to.be.revertedWithCustomError(registry, "TreeFull");
       await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;

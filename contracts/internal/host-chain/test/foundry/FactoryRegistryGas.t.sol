@@ -247,6 +247,38 @@ contract FactoryRegistrySuspendGas is RegistryGasBase {
     }
 }
 
+/// @dev The worst suspend batch: the deepest level of 200 chains of depth 8. Each leaf brings 7 ancestors
+///      that this transaction has not read yet, which the membership check walks.
+contract FactoryRegistrySuspendDeepGas is RegistryGasBase {
+    uint256 constant CHAINS = 200;
+
+    function setUp() public override {
+        super.setUp();
+        for (uint256 c = 0; c < CHAINS; c++) {
+            address parent = F;
+            for (uint256 level = 1; level <= 8; level++) {
+                address child = addr(c * 16 + level);
+                address[] memory one = new address[](1);
+                one[0] = child;
+                vm.prank(parent);
+                reg.register(one);
+                parent = child;
+            }
+        }
+    }
+
+    function test_suspend_deepest_leaves_200() public {
+        address[] memory batch = new address[](CHAINS);
+        for (uint256 c = 0; c < CHAINS; c++) batch[c] = addr(c * 16 + 8);
+        uint256 g = gasleft();
+        reg.suspend(F, batch);
+        uint256 txGas = g - gasleft() + TX_BASE + CHAINS * 368;
+        console.log("suspend 200 leaves of depth 8: tx gas", txGas);
+        console.log("  per contract", txGas / CHAINS);
+        require(!tm.accessList(addr(8)), "still listed");
+    }
+}
+
 contract FactoryRegistryFullTreeGas is RegistryGasBase {
     function workersEach() internal pure override returns (uint256) {
         return 500;

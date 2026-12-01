@@ -54,7 +54,7 @@ interface IFactoryRegistry {
     function treeSizeOf(address root) external view returns (uint256);
 
     /// @notice The most live contracts the approved factory `root` can hold, set by Fhenix (500 by
-    ///         default, at most 65,535).
+    ///         default, at most 65,535). 0 when `root` is not an approved factory.
     function treeLimitOf(address root) external view returns (uint256);
 
     /// @notice Whether Fhenix suspended the approved factory `factory`. While suspended, its tree
