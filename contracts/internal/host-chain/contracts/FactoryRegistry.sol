@@ -161,7 +161,8 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
     }
 
     /// @notice Stops `factory`'s tree from registering and takes those of `accounts` that are in its
-    ///         tree off the TaskManager list; the others are skipped. Their registry entries stay, so the tree can be restored: resume, then re-list its contracts.
+    ///         tree off the TaskManager list; the others are skipped. Their registry entries stay, so
+    ///         the tree can be restored: resume, then re-list its contracts.
     /// @dev    For a tree too large to unregister in one transaction: the first call closes
     ///         registration, and later calls take the rest off the list in batches. `accounts` may
     ///         include the factory itself.
@@ -207,7 +208,8 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
 
     /// @inheritdoc IFactoryRegistry
     function treeLimitOf(address root) external view returns (uint256) {
-        return _limit(_s().nodes[root].treeLimit);
+        Node storage r = _s().nodes[root];
+        return r.parent == address(this) ? _limit(r.treeLimit) : 0;
     }
 
     /// @notice The number of contracts registered directly below `node`.
