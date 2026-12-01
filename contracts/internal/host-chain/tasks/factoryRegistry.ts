@@ -655,6 +655,8 @@ task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering
   .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers } = hre;
     const factory = ethers.getAddress(taskArguments.factory);
+    const batch: number = taskArguments.batch;
+    if (!Number.isInteger(batch) || batch < 1) throw new Error(`--batch must be a whole number of 1 or more, got ${batch}.`);
     const { registry, address } = await requireRegistry(hre);
     if ((await registry.nodeOf(factory))[0] !== address) throw new Error(`${factory} is not an approved factory in ${address}.`);
     const tmAddress = await resolveTaskManager(hre);
@@ -673,7 +675,6 @@ task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering
       return;
     }
     const sender = await resolveSender(hre, registry, [{ role: await registry.REVOKER_ROLE(), name: "REVOKER_ROLE" }], `FactoryRegistry ${address}`);
-    const batch: number = taskArguments.batch;
     // Batch 1 is the factory alone: it closes registration with nothing a partner could make revert.
     const first = !suspended ? [listed[0] === factory ? [factory] : []] : [];
     const rest = (list: string[]) => {

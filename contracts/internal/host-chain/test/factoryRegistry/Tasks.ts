@@ -364,6 +364,7 @@ describe("FactoryRegistry tasks", function () {
 
     const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, yes: true }));
     expect(logs).to.match(/0 contracts on the list - nothing to do/);
+    await expectRejection(hre.run("task:suspendFactory", { factory: factory.address, batch: 0, yes: true }), /--batch must be/);
   });
 
   it("with a Safe, writes batch 1 alone, then every remaining batch in one run once batch 1 has executed", async function () {
