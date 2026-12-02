@@ -28,8 +28,10 @@ interface IFactoryRegistry {
     error AlreadyOnAccessList();
     /// @notice The child would sit more than `MAX_DEPTH` levels below its approved factory.
     error MaxDepthExceeded();
-    /// @notice The approved factory's tree would hold more than `MAX_TREE_SIZE` live contracts.
+    /// @notice The approved factory's tree would hold more live contracts than its limit (`treeLimitOf`).
     error TreeFull();
+    /// @notice Fhenix suspended this approved factory's tree, so no contract in it can register.
+    error FactoryIsSuspended();
     /// @notice The caller may not unregister this target.
     error NotAllowed();
 
@@ -40,7 +42,8 @@ interface IFactoryRegistry {
 
     /// @notice Removes `target` and every contract below it from the registry and from the CoFHE
     ///         access list.
-    /// @dev    Allowed for `target` itself, any contract above it, or a Fhenix revoker.
+    /// @dev    Allowed for `target` itself, any contract above it, or a Fhenix revoker. About 500
+    ///         contracts fit in one transaction: unregister a larger tree branch by branch.
     function unregister(address target) external;
 
     /// @notice The place of `account` in its tree. `parent == address(0)` means not registered.
@@ -50,8 +53,13 @@ interface IFactoryRegistry {
     /// @notice The live contracts below the approved factory `root`.
     function treeSizeOf(address root) external view returns (uint256);
 
-    /// @notice The most live contracts one approved factory's tree can hold.
-    function MAX_TREE_SIZE() external view returns (uint256);
+    /// @notice The most live contracts the approved factory `root` can hold, set by Fhenix (500 by
+    ///         default, at most 65,535). 0 when `root` is not an approved factory.
+    function treeLimitOf(address root) external view returns (uint256);
+
+    /// @notice Whether Fhenix suspended the approved factory `factory`. While suspended, its tree
+    ///         can register nothing.
+    function isSuspended(address factory) external view returns (bool);
 
     /// @notice The most levels below an approved factory.
     function MAX_DEPTH() external view returns (uint256);

@@ -369,7 +369,7 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
     }
     calls.push({
       to: address,
-      data: registry.interface.encodeFunctionData("approveFactory", [factory]),
+      data: registry.interface.encodeFunctionData("approveFactory", [factory, 0]),
       what: `approveFactory(${factory})`,
     });
 
@@ -438,7 +438,7 @@ task("task:adoptIntoRegistry", "Move addresses already on the TaskManager list i
 
     const asRoots = parent === address;
     const data = asRoots
-      ? registry.interface.encodeFunctionData("adoptFactories", [todo])
+      ? registry.interface.encodeFunctionData("adoptFactories", [todo, 0])
       : registry.interface.encodeFunctionData("adopt", [parent, todo]);
     const what = asRoots ? `adoptFactories(${todo.length} accounts)` : `adopt(${parent}, ${todo.length} accounts)`;
     const sender = await resolveSender(

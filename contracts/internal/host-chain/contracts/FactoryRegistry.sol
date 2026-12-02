@@ -19,7 +19,7 @@ interface IAccessListView {
  * registered contracts; the TaskManager itself is unchanged and keeps checking its flat list. The
  * registry keeps the tree behind that list: each contract's parent, and each contract's direct
  * children. Both lists stay exact (removal is swap-and-pop), so a root's live count can go down
- * again, and an unregister never reads more than MAX_TREE_SIZE contracts.
+ * again. A tree too large to unregister in one transaction is cut off with suspend instead.
  *
  * Roles, rated by worst case, as in the TaskManager:
  *   DEFAULT_ADMIN_ROLE     everything; changes only through a delayed two-step transfer.
@@ -36,26 +36,33 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
 
     /// @inheritdoc IFactoryRegistry
     uint256 public constant MAX_DEPTH = 8;
-    /// @inheritdoc IFactoryRegistry
-    /// @dev Sized so that unregistering a full tree stays well under Ethereum's 2^24 per-transaction
-    ///      gas cap (EIP-7825): about 10.3M gas measured for 500 flat, 11.4M for the worst shape
-    ///      (62 chains of depth 8). See test/foundry.
-    uint256 public constant MAX_TREE_SIZE = 500;
+    /// @notice The tree limit of a factory approved with limit 0. About 500 contracts unregister in one
+    ///         Ethereum transaction (~11.4M gas in the worst shape, see test/foundry); a factory with a
+    ///         higher limit is cut off with suspend.
+    uint16 public constant DEFAULT_TREE_LIMIT = 500;
 
-    /// @notice A factory was approved as the root of a new tree.
-    event FactoryApproved(address indexed factory);
+    /// @notice A factory was approved as the root of a new tree that can hold `treeLimit` contracts.
+    event FactoryApproved(address indexed factory, uint256 treeLimit);
+    /// @notice `factory`'s tree can now hold `treeLimit` contracts.
+    event TreeLimitSet(address indexed factory, uint256 treeLimit);
     /// @notice The registry now writes to `current` instead of `previous`.
     event TaskManagerSet(address indexed previous, address indexed current);
+    /// @notice `factory`'s tree can register nothing until resume.
+    event FactorySuspended(address indexed factory, address indexed caller);
+    /// @notice `factory`'s tree can register again. Its contracts get access back only when re-listed.
+    event FactoryResumed(address indexed factory, address indexed caller);
 
     /// @notice adopt() or adoptFactories() got an address that is not on the TaskManager list.
     error MustBeOnAccessList();
 
-    /// @dev 27 bytes, one storage slot.
+    /// @dev 30 bytes, one storage slot.
     struct Node {
         address parent; // zero: not registered; this registry: an approved factory (a root)
         uint8 depth; // levels below the root
         uint32 index; // position in the parent's child list, for swap-and-pop
         uint16 treeSize; // live contracts below a root; unused on other nodes
+        bool suspended; // on a root: its tree can register nothing; unused on other nodes
+        uint16 treeLimit; // on a root: most live contracts below it; 0 means DEFAULT_TREE_LIMIT
     }
 
     /// @custom:storage-location erc7201:cofhe.storage.FactoryRegistry
@@ -89,20 +96,31 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         _setTaskManager(id);
     }
 
-    /// @notice Makes `factory` the root of a new tree and gives it FHE access.
-    function approveFactory(address factory) external onlyRole(FACTORY_APPROVER_ROLE) {
-        _makeRoot(factory, false);
+    /// @notice Makes `factory` the root of a new tree and gives it FHE access. Its tree can hold
+    ///         `treeLimit` contracts; 0 means DEFAULT_TREE_LIMIT.
+    function approveFactory(address factory, uint16 treeLimit) external onlyRole(FACTORY_APPROVER_ROLE) {
+        _makeRoot(factory, false, treeLimit);
         address[] memory one = new address[](1);
         one[0] = factory;
         _s().taskManager.addToAccessList(one);
     }
 
-    /// @notice Makes addresses that are already on the TaskManager list approved factories (roots).
-    ///         The list does not change, so they keep FHE access without a gap.
+    /// @notice Makes addresses that are already on the TaskManager list approved factories (roots),
+    ///         each with `treeLimit` (0 means DEFAULT_TREE_LIMIT). The list does not change, so they
+    ///         keep FHE access without a gap.
     /// @dev    For migrating factories added by hand. Approve only factories you would approve with
     ///         approveFactory: a root can register contracts.
-    function adoptFactories(address[] calldata factories) external onlyRole(FACTORY_APPROVER_ROLE) {
-        for (uint256 i = 0; i < factories.length; i++) _makeRoot(factories[i], true);
+    function adoptFactories(address[] calldata factories, uint16 treeLimit) external onlyRole(FACTORY_APPROVER_ROLE) {
+        for (uint256 i = 0; i < factories.length; i++) _makeRoot(factories[i], true, treeLimit);
+    }
+
+    /// @notice Changes how many contracts `factory`'s tree can hold; 0 means DEFAULT_TREE_LIMIT.
+    /// @dev    A limit below the current size only stops new registrations; nothing is removed.
+    function setTreeLimit(address factory, uint16 treeLimit) external onlyRole(FACTORY_APPROVER_ROLE) {
+        Node storage f = _s().nodes[factory];
+        if (f.parent != address(this)) revert NotRegistered();
+        f.treeLimit = treeLimit;
+        emit TreeLimitSet(factory, _limit(treeLimit));
     }
 
     /// @notice Moves addresses that are already on the TaskManager list below `parent`. The list does
@@ -129,19 +147,85 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
 
         bool isRoot = t.parent == address(this);
         address root = isRoot ? target : _rootOf(t.parent);
-        // A subtree is never larger than its root's live count, so no counting pass is needed.
-        address[] memory removed = new address[](isRoot ? uint256(t.treeSize) + 1 : $.nodes[root].treeSize);
+        // Memory cost grows with the square of the array size, so a branch is counted first rather than
+        // sized by its whole tree. The count's reads make the collect pass's reads warm.
+        address[] memory removed = new address[](isRoot ? uint256(t.treeSize) + 1 : _count(target));
 
         if (!isRoot) _removeFromParent(t.parent, t.index);
-        uint256 count = _collect(target, removed, 0);
-        // slither-disable-next-line assembly
-        assembly {
-            mstore(removed, count)
-        }
-        if (!isRoot) $.nodes[root].treeSize -= uint16(count);
+        // Sized exactly, so an off-by-one in either count reverts here instead of passing silently.
+        _collect(target, removed, 0);
+        if (!isRoot) $.nodes[root].treeSize -= uint16(removed.length);
 
         $.taskManager.removeFromAccessList(removed);
-        emit Unregistered(target, msg.sender, count);
+        emit Unregistered(target, msg.sender, removed.length);
+    }
+
+    /// @notice Stops `factory`'s tree from registering and takes those of `accounts` that are in its
+    ///         tree off the TaskManager list; the others are skipped. Their registry entries stay, so
+    ///         the tree can be restored: resume, then re-list its contracts.
+    /// @dev    For a tree too large to unregister in one transaction: the first call closes
+    ///         registration, and later calls take the rest off the list in batches. `accounts` may
+    ///         include the factory itself.
+    function suspend(address factory, address[] calldata accounts) external onlyRole(REVOKER_ROLE) {
+        RegistryStorage storage $ = _s();
+        Node storage f = $.nodes[factory];
+        if (f.parent != address(this)) revert NotRegistered();
+        if (!f.suspended) {
+            f.suspended = true;
+            emit FactorySuspended(factory, msg.sender);
+        }
+        $.taskManager.removeFromAccessList(_membersOf(factory, accounts));
+    }
+
+    /// @notice Puts those of `accounts` that are in `factory`'s tree back on the TaskManager list; the
+    ///         others are skipped. The mirror of suspend: re-list a suspended tree in batches, then resume.
+    /// @dev    FACTORY_APPROVER_ROLE, not REVOKER_ROLE: it gives access back.
+    function relist(address factory, address[] calldata accounts) external onlyRole(FACTORY_APPROVER_ROLE) {
+        RegistryStorage storage $ = _s();
+        if ($.nodes[factory].parent != address(this)) revert NotRegistered();
+        $.taskManager.addToAccessList(_membersOf(factory, accounts));
+    }
+
+    /// @notice Lets `factory`'s tree register again and puts the factory back on the TaskManager list,
+    ///         so it can register at once. Re-list its other contracts with relist first.
+    /// @dev    FACTORY_APPROVER_ROLE, not REVOKER_ROLE: reopening gives power back.
+    function resume(address factory) external onlyRole(FACTORY_APPROVER_ROLE) {
+        RegistryStorage storage $ = _s();
+        Node storage f = $.nodes[factory];
+        if (f.parent != address(this)) revert NotRegistered();
+        if (!f.suspended) return;
+        f.suspended = false;
+        address[] memory one = new address[](1);
+        one[0] = factory;
+        $.taskManager.addToAccessList(one);
+        emit FactoryResumed(factory, msg.sender);
+    }
+
+    /// @inheritdoc IFactoryRegistry
+    function isSuspended(address factory) external view returns (bool) {
+        return _s().nodes[factory].suspended;
+    }
+
+    /// @inheritdoc IFactoryRegistry
+    function treeLimitOf(address root) external view returns (uint256) {
+        Node storage r = _s().nodes[root];
+        return r.parent == address(this) ? _limit(r.treeLimit) : 0;
+    }
+
+    /// @notice The number of contracts registered directly below `node`.
+    function childCount(address node) external view returns (uint256) {
+        return _s().childrenOf[node].length;
+    }
+
+    /// @notice Up to `count` of `node`'s direct children, from position `start`. Paged, so off-chain
+    ///         tooling can walk a tree of any size within an RPC's eth_call gas limit.
+    function childrenOf(address node, uint256 start, uint256 count) external view returns (address[] memory page) {
+        address[] storage list = _s().childrenOf[node];
+        uint256 end = list.length;
+        if (start >= end) return page;
+        if (count < end - start) end = start + count;
+        page = new address[](end - start);
+        for (uint256 i = start; i < end; i++) page[i - start] = list[i];
     }
 
     /// @inheritdoc IFactoryRegistry
@@ -167,10 +251,21 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         emit TaskManagerSet(previous, address($.taskManager));
     }
 
-    function _makeRoot(address account, bool listed) private {
+    function _makeRoot(address account, bool listed, uint16 treeLimit) private {
         _checkNewNode(account, listed);
-        _s().nodes[account] = Node({parent: address(this), depth: 0, index: 0, treeSize: 0});
-        emit FactoryApproved(account);
+        _s().nodes[account] = Node({
+            parent: address(this),
+            depth: 0,
+            index: 0,
+            treeSize: 0,
+            suspended: false,
+            treeLimit: treeLimit
+        });
+        emit FactoryApproved(account, _limit(treeLimit));
+    }
+
+    function _limit(uint16 treeLimit) private pure returns (uint256) {
+        return treeLimit == 0 ? DEFAULT_TREE_LIMIT : treeLimit;
     }
 
     /// @dev Writes `children` below `parent` without touching the TaskManager list.
@@ -184,8 +279,10 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
 
         address root = _rootOf(parent);
         Node storage rootNode = $.nodes[root];
+        if (rootNode.suspended) revert FactoryIsSuspended();
         uint256 size = rootNode.treeSize + children.length;
-        if (size > MAX_TREE_SIZE) revert TreeFull();
+        // Never above 65,535 either, so treeSize cannot wrap.
+        if (size > _limit(rootNode.treeLimit)) revert TreeFull();
         rootNode.treeSize = uint16(size);
 
         address[] storage list = $.childrenOf[parent];
@@ -193,7 +290,14 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         for (uint256 i = 0; i < children.length; i++) {
             address child = children[i];
             _checkNewNode(child, listed);
-            $.nodes[child] = Node({parent: parent, depth: depth, index: uint32(list.length), treeSize: 0});
+            $.nodes[child] = Node({
+                parent: parent,
+                depth: depth,
+                index: uint32(list.length),
+                treeSize: 0,
+                suspended: false,
+                treeLimit: 0
+            });
             list.push(child);
             emit Registered(child, parent, root);
         }
@@ -225,6 +329,24 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
         revert NotAllowed();
     }
 
+    /// @dev The members of `factory`'s tree among `accounts`. Others are skipped, not reverted on: the
+    ///      partner sees a pending batch and could otherwise unregister or move one address in it to make
+    ///      the whole batch fail. Hand-listed entries are never returned, so the caller stays limited to
+    ///      the trees.
+    function _membersOf(address factory, address[] calldata accounts) private view returns (address[] memory members) {
+        RegistryStorage storage $ = _s();
+        members = new address[](accounts.length);
+        uint256 n = 0;
+        for (uint256 i = 0; i < accounts.length; i++) {
+            address a = accounts[i];
+            if ($.nodes[a].parent != address(0) && _rootOf(a) == factory) members[n++] = a;
+        }
+        // slither-disable-next-line assembly
+        assembly {
+            mstore(members, n)
+        }
+    }
+
     function _rootOf(address account) private view returns (address) {
         RegistryStorage storage $ = _s();
         for (uint256 i = 0; i <= MAX_DEPTH; i++) {
@@ -245,6 +367,12 @@ contract FactoryRegistry is IFactoryRegistry, UUPSUpgradeable, AccessControlDefa
             $.nodes[moved].index = index;
         }
         list.pop();
+    }
+
+    function _count(address node) private view returns (uint256 n) {
+        address[] storage kids = _s().childrenOf[node];
+        n = 1;
+        for (uint256 i = 0; i < kids.length; i++) n += _count(kids[i]);
     }
 
     /// @dev Deletes the lists of every removed contract, so an address registered again later

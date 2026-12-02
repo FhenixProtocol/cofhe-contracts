@@ -44,30 +44,47 @@ function randomAddresses(n: number): string[] {
   return Array.from({ length: n }, () => ethers.Wallet.createRandom().address);
 }
 
+const REGISTRY_SLOT = "0xa14bafdf5c2c5943ba3887932aad2dcb76fb2dff21a26e6897a0bc07379eba00";
+const TREE_SIZE_MAX = 65_535n;
+
+/** Writes a root's treeSize in storage: filling 65,535 contracts by registering is too slow for a test. */
+async function setTreeSize(registry: any, root: string, size: bigint) {
+  // nodes is the first field of the ERC-7201 struct; Node packs parent | depth | index | treeSize | suspended.
+  const slot = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["address", "bytes32"], [root, REGISTRY_SLOT]));
+  const word = BigInt(await ethers.provider.getStorage(await registry.getAddress(), slot));
+  const cleared = word & ~(0xffffn << 200n); // treeSize sits at bytes 25-26; suspended at 27, treeLimit at 28-29
+  await hre.network.provider.send("hardhat_setStorageAt", [
+    await registry.getAddress(),
+    slot,
+    ethers.toBeHex(cleared | (size << 200n), 32),
+  ]);
+  expect(await registry.treeSizeOf(root)).to.equal(size);
+}
+
 describe("FactoryRegistry", function () {
   describe("approve", function () {
     it("lets only FACTORY_APPROVER_ROLE approve a factory, and gives it access", async function () {
       const { tm, registry, owner, factory, outsider } = await loadFixture(deployFixture);
-      await expect(registry.connect(outsider).approveFactory(factory.address))
+      await expect(registry.connect(outsider).approveFactory(factory.address, 0))
         .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
         .withArgs(outsider.address, await registry.FACTORY_APPROVER_ROLE());
 
-      await expect(registry.connect(owner).approveFactory(factory.address))
+      await expect(registry.connect(owner).approveFactory(factory.address, 0))
         .to.emit(registry, "FactoryApproved")
-        .withArgs(factory.address);
+        .withArgs(factory.address, 500n);
       expect(await tm.accessList(factory.address)).to.equal(true);
       expect(await registry.nodeOf(factory.address)).to.deep.equal([await registry.getAddress(), 0n]);
     });
 
     it("rejects an address that is registered, already on the list, or the registry", async function () {
       const { tm, registry, owner, factory, worker, outsider } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([worker.address]);
 
-      await expect(registry.connect(owner).approveFactory(worker.address)).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
+      await expect(registry.connect(owner).approveFactory(worker.address, 0)).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
       await tm.connect(owner).addToAccessList([outsider.address]);
-      await expect(registry.connect(owner).approveFactory(outsider.address)).to.be.revertedWithCustomError(registry, "AlreadyOnAccessList");
-      await expect(registry.connect(owner).approveFactory(await registry.getAddress())).to.be.revertedWithCustomError(registry, "InvalidChild");
+      await expect(registry.connect(owner).approveFactory(outsider.address, 0)).to.be.revertedWithCustomError(registry, "AlreadyOnAccessList");
+      await expect(registry.connect(owner).approveFactory(await registry.getAddress(), 0)).to.be.revertedWithCustomError(registry, "InvalidChild");
     });
   });
 
@@ -77,9 +94,9 @@ describe("FactoryRegistry", function () {
       const registryAddress = await registry.getAddress();
       await tm.connect(owner).addToAccessList([factory.address, worker.address, worker2.address]);
 
-      await expect(registry.connect(owner).adoptFactories([factory.address]))
+      await expect(registry.connect(owner).adoptFactories([factory.address], 0))
         .to.emit(registry, "FactoryApproved")
-        .withArgs(factory.address);
+        .withArgs(factory.address, 500n);
       await expect(registry.connect(owner).adopt(factory.address, [worker.address, worker2.address]))
         .to.emit(registry, "Registered")
         .withArgs(worker.address, factory.address, factory.address)
@@ -100,10 +117,10 @@ describe("FactoryRegistry", function () {
       const { tm, registry, owner, factory, worker, outsider } = await loadFixture(deployFixture);
       const role = await registry.FACTORY_APPROVER_ROLE();
       await tm.connect(owner).addToAccessList([factory.address, worker.address]);
-      await expect(registry.connect(outsider).adoptFactories([factory.address]))
+      await expect(registry.connect(outsider).adoptFactories([factory.address], 0))
         .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
         .withArgs(outsider.address, role);
-      await registry.connect(owner).adoptFactories([factory.address]);
+      await registry.connect(owner).adoptFactories([factory.address], 0);
       await expect(registry.connect(outsider).adopt(factory.address, [worker.address]))
         .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
         .withArgs(outsider.address, role);
@@ -112,16 +129,16 @@ describe("FactoryRegistry", function () {
     it("rejects an address that is not on the list, already registered, or under an unknown parent", async function () {
       const { tm, registry, owner, factory, worker, outsider } = await loadFixture(deployFixture);
       const registryAddress = await registry.getAddress();
-      await expect(registry.connect(owner).adoptFactories([factory.address])).to.be.revertedWithCustomError(registry, "MustBeOnAccessList");
+      await expect(registry.connect(owner).adoptFactories([factory.address], 0)).to.be.revertedWithCustomError(registry, "MustBeOnAccessList");
 
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([worker.address]);
       await expect(registry.connect(owner).adopt(factory.address, [worker.address])).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
 
       await tm.connect(owner).addToAccessList([outsider.address]);
       await expect(registry.connect(owner).adopt(outsider.address, [outsider.address])).to.be.revertedWithCustomError(registry, "NotRegistered");
-      await expect(registry.connect(owner).adoptFactories([registryAddress])).to.be.revertedWithCustomError(registry, "InvalidChild");
-      await expect(registry.connect(owner).adoptFactories([outsider.address, outsider.address])).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
+      await expect(registry.connect(owner).adoptFactories([registryAddress], 0)).to.be.revertedWithCustomError(registry, "InvalidChild");
+      await expect(registry.connect(owner).adoptFactories([outsider.address, outsider.address], 0)).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
       // Roots go through adoptFactories only: the registry is not a node, so it cannot be a parent.
       await expect(registry.connect(owner).adopt(registryAddress, [outsider.address])).to.be.revertedWithCustomError(registry, "NotRegistered");
       await expect(registry.connect(owner).adopt(factory.address, [ethers.ZeroAddress])).to.be.revertedWithCustomError(registry, "InvalidChild");
@@ -130,8 +147,8 @@ describe("FactoryRegistry", function () {
 
     it("rejects a node of another tree, and a parent at MAX_DEPTH", async function () {
       const { tm, registry, owner, factory, otherFactory, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
-      await registry.connect(owner).approveFactory(otherFactory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
       await registry.connect(otherFactory).register([worker.address]);
       await expect(registry.connect(owner).adopt(factory.address, [worker.address])).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
 
@@ -149,19 +166,19 @@ describe("FactoryRegistry", function () {
 
     it("counts adopted contracts toward the tree size limit", async function () {
       const { tm, registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
-      for (let i = 0; i < 499; i += 100) await registry.connect(factory).register(randomAddresses(Math.min(100, 499 - i)));
+      await registry.connect(owner).approveFactory(factory.address, TREE_SIZE_MAX);
+      await setTreeSize(registry, factory.address, TREE_SIZE_MAX - 1n);
       const two = randomAddresses(2);
       await tm.connect(owner).addToAccessList(two);
       await expect(registry.connect(owner).adopt(factory.address, two)).to.be.revertedWithCustomError(registry, "TreeFull");
       await registry.connect(owner).adopt(factory.address, [two[0]]);
-      expect(await registry.treeSizeOf(factory.address)).to.equal(500n);
+      expect(await registry.treeSizeOf(factory.address)).to.equal(TREE_SIZE_MAX);
     });
 
     it("adopts roots with no TaskManager call; an adopted child registers its own children", async function () {
       const { tm, registry, owner, factory, sub, worker } = await loadFixture(deployFixture);
       await tm.connect(owner).addToAccessList([factory.address, sub.address]);
-      await expect(registry.connect(owner).adoptFactories([factory.address])).not.to.emit(tm, "AccessGranted");
+      await expect(registry.connect(owner).adoptFactories([factory.address], 0)).not.to.emit(tm, "AccessGranted");
       await registry.connect(owner).adopt(factory.address, [sub.address]);
 
       await expect(registry.connect(sub).register([worker.address]))
@@ -175,7 +192,7 @@ describe("FactoryRegistry", function () {
     it("unregisters an adopted root with its whole subtree", async function () {
       const { tm, registry, owner, factory, sub, worker } = await loadFixture(deployFixture);
       await tm.connect(owner).addToAccessList([factory.address, sub.address]);
-      await registry.connect(owner).adoptFactories([factory.address]);
+      await registry.connect(owner).adoptFactories([factory.address], 0);
       await registry.connect(owner).adopt(factory.address, [sub.address]);
       await registry.connect(sub).register([worker.address]);
 
@@ -192,7 +209,7 @@ describe("FactoryRegistry", function () {
   describe("register", function () {
     it("gives a registered child access; an unregistered caller stays blocked", async function () {
       const { tm, registry, owner, factory, worker, outsider } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
 
       await expect(registry.connect(factory).register([worker.address]))
         .to.emit(registry, "Registered")
@@ -205,7 +222,7 @@ describe("FactoryRegistry", function () {
 
     it("lets a registered child register its own children (inherit)", async function () {
       const { tm, registry, owner, factory, sub, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([sub.address]);
 
       await expect(registry.connect(sub).register([worker.address]))
@@ -223,14 +240,14 @@ describe("FactoryRegistry", function () {
 
     it("rejects a child that is already on the list by hand", async function () {
       const { tm, registry, owner, factory, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await tm.connect(owner).addToAccessList([worker.address]);
       await expect(registry.connect(factory).register([worker.address])).to.be.revertedWithCustomError(registry, "AlreadyOnAccessList");
     });
 
     it("rejects a registered caller that was taken off the list", async function () {
       const { tm, registry, owner, factory, sub, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([sub.address]);
       await tm.connect(owner).removeFromAccessList([sub.address]); // removed by hand, still in the tree
 
@@ -240,8 +257,8 @@ describe("FactoryRegistry", function () {
 
     it("rejects a second parent, and a duplicate inside one batch", async function () {
       const { registry, owner, factory, otherFactory, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
-      await registry.connect(owner).approveFactory(otherFactory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
       await registry.connect(factory).register([worker.address]);
 
       await expect(registry.connect(otherFactory).register([worker.address])).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
@@ -251,14 +268,14 @@ describe("FactoryRegistry", function () {
 
     it("rejects the registry's own address, so no caller can rank above every root", async function () {
       const { registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await expect(registry.connect(factory).register([await registry.getAddress()])).to.be.revertedWithCustomError(registry, "InvalidChild");
       await expect(registry.connect(factory).register([ethers.ZeroAddress])).to.be.revertedWithCustomError(registry, "InvalidChild");
     });
 
     it("stops at MAX_DEPTH levels", async function () {
       const { registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       const chain = await Promise.all(Array.from({ length: 9 }, () => ethers.getImpersonatedSigner(ethers.Wallet.createRandom().address)));
       let parent: HardhatEthersSigner = factory;
       for (let level = 1; level <= 8; level++) {
@@ -271,16 +288,60 @@ describe("FactoryRegistry", function () {
       await expect(registry.connect(parent).register([chain[8].address])).to.be.revertedWithCustomError(registry, "MaxDepthExceeded");
     });
 
-    it("stops at 500 live contracts per root, and the room comes back after unregister", async function () {
+    it("stops at 65,535 live contracts per root, so treeSize never wraps, and the room comes back after unregister", async function () {
       const { registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
-      const addrs = randomAddresses(500);
-      for (let i = 0; i < 500; i += 100) await registry.connect(factory).register(addrs.slice(i, i + 100));
-      expect(await registry.treeSizeOf(factory.address)).to.equal(500n);
+      await registry.connect(owner).approveFactory(factory.address, TREE_SIZE_MAX);
+      const addrs = randomAddresses(1);
+      await registry.connect(factory).register(addrs);
+      await setTreeSize(registry, factory.address, TREE_SIZE_MAX);
 
       await expect(registry.connect(factory).register(randomAddresses(1))).to.be.revertedWithCustomError(registry, "TreeFull");
       await registry.connect(factory).unregister(addrs[0]);
-      expect(await registry.treeSizeOf(factory.address)).to.equal(499n);
+      expect(await registry.treeSizeOf(factory.address)).to.equal(TREE_SIZE_MAX - 1n);
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
+    });
+  });
+
+  describe("tree limit", function () {
+    it("defaults to 500 when approved with 0, and stops there", async function () {
+      const { registry, owner, factory } = await loadFixture(deployFixture);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      expect(await registry.treeLimitOf(factory.address)).to.equal(500n);
+      expect(await registry.treeLimitOf(ethers.Wallet.createRandom().address)).to.equal(0n); // not a factory
+      await setTreeSize(registry, factory.address, 499n);
+      await expect(registry.connect(factory).register(randomAddresses(2))).to.be.revertedWithCustomError(registry, "TreeFull");
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
+    });
+
+    it("takes a limit per factory at approval and at adoption", async function () {
+      const { tm, registry, owner, factory, otherFactory } = await loadFixture(deployFixture);
+      await expect(registry.connect(owner).approveFactory(factory.address, TREE_SIZE_MAX))
+        .to.emit(registry, "FactoryApproved")
+        .withArgs(factory.address, TREE_SIZE_MAX);
+      expect(await registry.treeLimitOf(factory.address)).to.equal(TREE_SIZE_MAX);
+
+      await tm.connect(owner).addToAccessList([otherFactory.address]);
+      await registry.connect(owner).adoptFactories([otherFactory.address], 10);
+      expect(await registry.treeLimitOf(otherFactory.address)).to.equal(10n);
+      await registry.connect(otherFactory).register(randomAddresses(10));
+      await expect(registry.connect(otherFactory).register(randomAddresses(1))).to.be.revertedWithCustomError(registry, "TreeFull");
+    });
+
+    it("lets only FACTORY_APPROVER_ROLE change a limit; a lower one only stops new registrations", async function () {
+      const { registry, owner, factory, sub, outsider } = await loadFixture(deployFixture);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      const kids = randomAddresses(3);
+      await registry.connect(factory).register(kids);
+      await expect(registry.connect(outsider).setTreeLimit(factory.address, 2))
+        .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
+        .withArgs(outsider.address, await registry.FACTORY_APPROVER_ROLE());
+      await expect(registry.connect(owner).setTreeLimit(sub.address, 2)).to.be.revertedWithCustomError(registry, "NotRegistered");
+
+      await expect(registry.connect(owner).setTreeLimit(factory.address, 2)).to.emit(registry, "TreeLimitSet").withArgs(factory.address, 2n);
+      expect(await registry.treeSizeOf(factory.address)).to.equal(3n); // nothing removed
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.be.revertedWithCustomError(registry, "TreeFull");
+
+      await expect(registry.connect(owner).setTreeLimit(factory.address, 0)).to.emit(registry, "TreeLimitSet").withArgs(factory.address, 500n);
       await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
     });
   });
@@ -288,7 +349,7 @@ describe("FactoryRegistry", function () {
   describe("unregister", function () {
     it("removes the target and its whole subtree from the TaskManager list", async function () {
       const { tm, registry, owner, factory, sub, worker, worker2, worker3 } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([sub.address, worker3.address]);
       await registry.connect(sub).register([worker.address, worker2.address]);
 
@@ -305,7 +366,7 @@ describe("FactoryRegistry", function () {
 
     it("swap-and-pop keeps the moved sibling correct", async function () {
       const { tm, registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       const [a, b, c] = randomAddresses(3);
       await registry.connect(factory).register([a, b, c]);
 
@@ -322,8 +383,8 @@ describe("FactoryRegistry", function () {
 
     it("deletes removed lists, so an address registered again starts empty", async function () {
       const { tm, registry, owner, factory, otherFactory, sub, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
-      await registry.connect(owner).approveFactory(otherFactory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
       await registry.connect(factory).register([sub.address]);
       await registry.connect(sub).register([worker.address]);
       await registry.connect(factory).unregister(sub.address);
@@ -337,7 +398,7 @@ describe("FactoryRegistry", function () {
 
     it("lets an ancestor two levels up unregister a grandchild", async function () {
       const { tm, registry, owner, factory, sub, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([sub.address]);
       await registry.connect(sub).register([worker.address]);
 
@@ -351,7 +412,7 @@ describe("FactoryRegistry", function () {
 
     it("unregisters a full depth-8 chain from its top", async function () {
       const { tm, registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       const chain = await Promise.all(Array.from({ length: 8 }, () => ethers.getImpersonatedSigner(ethers.Wallet.createRandom().address)));
       let parent: HardhatEthersSigner = factory;
       for (const child of chain) {
@@ -369,7 +430,7 @@ describe("FactoryRegistry", function () {
 
     it("lets a contract unregister itself with its subtree", async function () {
       const { tm, registry, owner, factory, sub, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([sub.address]);
       await registry.connect(sub).register([worker.address]);
 
@@ -381,18 +442,18 @@ describe("FactoryRegistry", function () {
 
     it("blocks a root that unregistered itself until it is approved again", async function () {
       const { registry, owner, factory, worker } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).unregister(factory.address);
 
       await expect(registry.connect(factory).register([worker.address])).to.be.revertedWithCustomError(registry, "NotRegistered");
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await expect(registry.connect(factory).register([worker.address])).to.not.be.reverted;
     });
 
     it("rejects a caller outside the target's tree", async function () {
       const { registry, owner, factory, otherFactory, worker, outsider } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
-      await registry.connect(owner).approveFactory(otherFactory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
       await registry.connect(factory).register([worker.address]);
 
       await expect(registry.connect(otherFactory).unregister(worker.address)).to.be.revertedWithCustomError(registry, "NotAllowed");
@@ -402,7 +463,7 @@ describe("FactoryRegistry", function () {
 
     it("lets only REVOKER_ROLE unregister any contract, including a root", async function () {
       const { tm, registry, owner, factory, worker, outsider } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([worker.address]);
       await expect(registry.connect(outsider).unregister(factory.address)).to.be.revertedWithCustomError(registry, "NotAllowed");
       await registry.connect(owner).grantRole(await registry.REVOKER_ROLE(), outsider.address);
@@ -423,7 +484,7 @@ describe("FactoryRegistry", function () {
 
     it("unregisters a full tree of 500 within Ethereum's per-transaction gas cap", async function () {
       const { tm, registry, owner, factory } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       const addrs = randomAddresses(500);
       for (let i = 0; i < 500; i += 100) await registry.connect(factory).register(addrs.slice(i, i + 100));
 
@@ -434,6 +495,159 @@ describe("FactoryRegistry", function () {
       expect(await tm.accessList(addrs[0])).to.equal(false);
       expect(await tm.accessList(addrs[499])).to.equal(false);
     });
+
+    it("unregisters a branch with the memory of the branch, not of its whole tree", async function () {
+      const { registry, owner, factory, sub } = await loadFixture(deployFixture);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      await registry.connect(factory).register([sub.address]);
+      const kids = randomAddresses(3);
+      await registry.connect(sub).register(kids);
+      await setTreeSize(registry, factory.address, TREE_SIZE_MAX); // as if the rest of the tree were full
+
+      const receipt = await (await registry.connect(factory).unregister(sub.address)).wait();
+      // Sized by the tree, the memory alone would cost about 8.6M gas.
+      expect(receipt.gasUsed).to.be.lessThan(500_000n);
+      expect(await registry.treeSizeOf(factory.address)).to.equal(TREE_SIZE_MAX - 4n);
+    });
+  });
+
+  describe("suspend", function () {
+    async function tree() {
+      const f = await loadFixture(deployFixture);
+      await f.registry.connect(f.owner).approveFactory(f.factory.address, 0);
+      await f.registry.connect(f.factory).register([f.sub.address, f.worker.address]);
+      await f.registry.connect(f.sub).register([f.worker2.address]);
+      return f;
+    }
+
+    it("lets only REVOKER_ROLE suspend, and only an approved factory", async function () {
+      const { registry, owner, factory, sub, outsider } = await tree();
+      await expect(registry.connect(outsider).suspend(factory.address, []))
+        .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
+        .withArgs(outsider.address, await registry.REVOKER_ROLE());
+      await expect(registry.connect(owner).suspend(sub.address, [])).to.be.revertedWithCustomError(registry, "NotRegistered");
+    });
+
+    it("closes registration for the whole tree on the first call, and takes each batch off the list", async function () {
+      const { tm, registry, owner, factory, sub, worker, worker2 } = await tree();
+      await expect(registry.connect(owner).suspend(factory.address, [factory.address, sub.address]))
+        .to.emit(registry, "FactorySuspended")
+        .withArgs(factory.address, owner.address);
+      expect(await registry.isSuspended(factory.address)).to.equal(true);
+      expect(await tm.accessList(factory.address)).to.equal(false);
+      expect(await tm.accessList(sub.address)).to.equal(false);
+      // Not yet in a batch: still listed, but it cannot register.
+      expect(await tm.accessList(worker.address)).to.equal(true);
+      await expect(registry.connect(worker).register(randomAddresses(1))).to.be.revertedWithCustomError(registry, "FactoryIsSuspended");
+
+      // Later batches: the flag is already set, so no second event.
+      await expect(registry.connect(owner).suspend(factory.address, [worker.address, worker2.address])).not.to.emit(
+        registry,
+        "FactorySuspended",
+      );
+      expect(await tm.accessList(worker2.address)).to.equal(false);
+      // The registry entries stay, for a restore.
+      expect(await registry.treeSizeOf(factory.address)).to.equal(3n);
+    });
+
+    it("skips addresses outside the factory's tree, so a revoker key cannot cut other entries", async function () {
+      const { tm, registry, owner, factory, sub, outsider, otherFactory } = await tree();
+      await tm.connect(owner).addToAccessList([outsider.address]); // listed by hand
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
+      await registry.connect(owner).suspend(factory.address, [outsider.address, otherFactory.address, sub.address]);
+      expect(await tm.accessList(outsider.address)).to.equal(true);
+      expect(await tm.accessList(otherFactory.address)).to.equal(true);
+      expect(await tm.accessList(sub.address)).to.equal(false);
+    });
+
+    it("lands even if the partner unregisters an address of the batch first, so it cannot block the cut-off", async function () {
+      const { tm, registry, owner, factory, sub, worker } = await tree();
+      await registry.connect(factory).unregister(sub.address); // front-runs the pending batch
+      await registry.connect(owner).suspend(factory.address, [factory.address, sub.address, worker.address]);
+      expect(await registry.isSuspended(factory.address)).to.equal(true);
+      expect(await tm.accessList(factory.address)).to.equal(false);
+      expect(await tm.accessList(worker.address)).to.equal(false);
+    });
+
+    it("blocks adoption into a suspended tree, but still lets contracts unregister", async function () {
+      const { tm, registry, owner, factory, sub, outsider } = await tree();
+      await registry.connect(owner).suspend(factory.address, [sub.address]);
+      await tm.connect(owner).addToAccessList([outsider.address]);
+      await expect(registry.connect(owner).adopt(factory.address, [outsider.address])).to.be.revertedWithCustomError(
+        registry,
+        "FactoryIsSuspended",
+      );
+      await registry.connect(factory).unregister(sub.address); // cleanup works while suspended
+      expect((await registry.nodeOf(sub.address))[0]).to.equal(ethers.ZeroAddress);
+    });
+
+    it("lets only FACTORY_APPROVER_ROLE resume, after which the tree registers again", async function () {
+      const { tm, registry, owner, factory } = await tree();
+      await registry.connect(owner).suspend(factory.address, []);
+      await registry.connect(owner).grantRole(await registry.REVOKER_ROLE(), factory.address);
+      await expect(registry.connect(factory).resume(factory.address))
+        .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
+        .withArgs(factory.address, await registry.FACTORY_APPROVER_ROLE());
+
+      await expect(registry.connect(owner).resume(factory.address))
+        .to.emit(registry, "FactoryResumed")
+        .withArgs(factory.address, owner.address);
+      expect(await registry.isSuspended(factory.address)).to.equal(false);
+      expect(await tm.accessList(factory.address)).to.equal(true); // never taken off here
+      await expect(registry.connect(owner).resume(factory.address)).not.to.emit(registry, "FactoryResumed"); // no change
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
+    });
+
+    it("restores a suspended tree: relist the contracts, then resume puts the factory back so it registers at once", async function () {
+      const { tm, registry, owner, factory, sub, worker, worker2 } = await tree();
+      await registry.connect(owner).suspend(factory.address, [factory.address, sub.address, worker.address, worker2.address]);
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.be.reverted; // off the list and suspended
+
+      await expect(registry.connect(owner).relist(factory.address, [sub.address, worker.address, worker2.address]))
+        .to.emit(tm, "AccessGranted")
+        .withArgs(worker2.address);
+      expect(await tm.accessList(sub.address)).to.equal(true);
+      expect(await registry.isSuspended(factory.address)).to.equal(true); // relist does not reopen registration
+      await expect(registry.connect(sub).register(randomAddresses(1))).to.be.revertedWithCustomError(registry, "FactoryIsSuspended");
+
+      await registry.connect(owner).resume(factory.address);
+      expect(await tm.accessList(factory.address)).to.equal(true);
+      await expect(registry.connect(factory).register(randomAddresses(1))).to.not.be.reverted;
+    });
+
+    it("lets only FACTORY_APPROVER_ROLE relist, and only addresses in the factory's tree", async function () {
+      const { tm, registry, owner, factory, sub, outsider, otherFactory } = await tree();
+      await registry.connect(owner).suspend(factory.address, [sub.address]);
+      await registry.connect(owner).grantRole(await registry.REVOKER_ROLE(), outsider.address);
+      await expect(registry.connect(outsider).relist(factory.address, [sub.address]))
+        .to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount")
+        .withArgs(outsider.address, await registry.FACTORY_APPROVER_ROLE());
+      await expect(registry.connect(owner).relist(sub.address, [sub.address])).to.be.revertedWithCustomError(registry, "NotRegistered");
+
+      await registry.connect(owner).approveFactory(otherFactory.address, 0);
+      await registry.connect(owner).suspend(otherFactory.address, [otherFactory.address]);
+      // A hand-picked address outside the tree, and another tree's factory, are skipped.
+      await registry.connect(owner).relist(factory.address, [outsider.address, otherFactory.address, sub.address]);
+      expect(await tm.accessList(outsider.address)).to.equal(false);
+      expect(await tm.accessList(otherFactory.address)).to.equal(false);
+      expect(await tm.accessList(sub.address)).to.equal(true);
+    });
+  });
+
+  describe("views", function () {
+    it("pages a node's direct children", async function () {
+      const { registry, owner, factory } = await loadFixture(deployFixture);
+      await registry.connect(owner).approveFactory(factory.address, 0);
+      const kids = randomAddresses(5);
+      await registry.connect(factory).register(kids);
+
+      expect(await registry.childCount(factory.address)).to.equal(5n);
+      expect(await registry.childrenOf(factory.address, 0, 2)).to.deep.equal(kids.slice(0, 2));
+      expect(await registry.childrenOf(factory.address, 2, 10)).to.deep.equal(kids.slice(2)); // clipped at the end
+      expect(await registry.childrenOf(factory.address, 5, 10)).to.deep.equal([]);
+      expect(await registry.childrenOf(factory.address, 1, ethers.MaxUint256)).to.deep.equal(kids.slice(1)); // "all", no overflow
+      expect(await registry.childCount(kids[0])).to.equal(0n);
+    });
   });
 
   describe("constructor FHE", function () {
@@ -441,7 +655,7 @@ describe("FactoryRegistry", function () {
       const { tm, registry, owner } = await loadFixture(deployFixture);
       const Factory = await ethers.getContractFactory("FactoryRegistryTestFactory");
       const factory: any = await Factory.deploy(await registry.getAddress());
-      await registry.connect(owner).approveFactory(await factory.getAddress());
+      await registry.connect(owner).approveFactory(await factory.getAddress(), 0);
       const tmAddress = await tm.getAddress();
 
       await expect(factory.deployUnregistered(ethers.id("unregistered"), tmAddress)).to.be.reverted;
@@ -465,7 +679,7 @@ describe("FactoryRegistry", function () {
 
     it("lets only DEFAULT_ADMIN_ROLE re-point the TaskManager; new registrations follow it", async function () {
       const { tm, registry, addressBook, owner, factory, worker, worker2, outsider } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([worker.address]);
 
       const Mock = await ethers.getContractFactory("AccessListTaskManagerMock");
@@ -500,7 +714,7 @@ describe("FactoryRegistry", function () {
 
     it("lets only UPGRADER_ROLE upgrade, and the upgrade keeps the tree", async function () {
       const { registry, owner, factory, worker, outsider } = await loadFixture(deployFixture);
-      await registry.connect(owner).approveFactory(factory.address);
+      await registry.connect(owner).approveFactory(factory.address, 0);
       await registry.connect(factory).register([worker.address]);
 
       const V2 = await ethers.getContractFactory("FactoryRegistryV2Mock");

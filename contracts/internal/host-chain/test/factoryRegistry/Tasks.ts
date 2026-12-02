@@ -222,7 +222,7 @@ describe("FactoryRegistry tasks", function () {
     const batch = JSON.parse(fs.readFileSync(out, "utf8"));
     expect(batch.transactions.map((t: any) => t.data)).to.deep.equal([
       registry.interface.encodeFunctionData("unregister", [other.address]),
-      registry.interface.encodeFunctionData("approveFactory", [other.address]),
+      registry.interface.encodeFunctionData("approveFactory", [other.address, 0]),
     ]);
   });
 
@@ -313,7 +313,7 @@ describe("FactoryRegistry tasks", function () {
     const out = tempFile("batch.json");
     await hre.run("task:approveFactory", { factory: factory.address, out });
     const batch = JSON.parse(fs.readFileSync(out, "utf8"));
-    expect(batch.transactions[0].data).to.equal(registry.interface.encodeFunctionData("approveFactory", [factory.address]));
+    expect(batch.transactions[0].data).to.equal(registry.interface.encodeFunctionData("approveFactory", [factory.address, 0]));
     expect(await tm.accessList(factory.address)).to.equal(false);
 
     process.env.SAFE_OWNER_KEY = safe.privateKey;
@@ -324,7 +324,7 @@ describe("FactoryRegistry tasks", function () {
   it("upgrades a different build back to this one, keeping the tree and the roles", async function () {
     const { owner, factory, worker } = await loadFixture(fixture);
     const registry = await ready();
-    await (await registry.connect(owner).approveFactory(factory.address)).wait();
+    await (await registry.connect(owner).approveFactory(factory.address, 0)).wait();
     await (await registry.connect(factory).register([worker.address])).wait();
     const address = await registry.getAddress();
     await upgrades.upgradeProxy(address, await ethers.getContractFactory("FactoryRegistryV2Mock"), { kind: "uups" });

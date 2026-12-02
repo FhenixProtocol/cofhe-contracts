@@ -100,7 +100,7 @@ abstract contract RegistryGasBase {
             address(new ERC1967Proxy(address(impl), abi.encodeCall(FactoryRegistry.initialize, (address(this), 0))))
         );
         tm.setListManager(address(reg));
-        reg.approveFactory(F);
+        reg.approveFactory(F, type(uint16).max); // the gas trees go past the default limit
 
         uint256 m = managers();
         if (m == 0) {
@@ -223,6 +223,108 @@ contract FactoryRegistryDeepTreeGas is RegistryGasBase {
         console.log("unregister 62 chains of depth 8 (496): tx gas", txGas);
         console.log("  room under the 2^24 cap", TX_CAP - txGas);
         require(txGas < TX_CAP, "exceeds Ethereum's per-transaction gas cap");
+    }
+}
+
+/// @dev A flat-tree suspend batch, to show the margin; task:suspendFactory sends 500, which fits any shape.
+contract FactoryRegistrySuspendGas is RegistryGasBase {
+    function workersEach() internal pure override returns (uint256) {
+        return 1_400;
+    }
+
+    function test_suspend_batch_1400() public {
+        address[] memory batch = new address[](1_400);
+        batch[0] = F;
+        for (uint256 i = 1; i < 1_400; i++) batch[i] = addr(i);
+        uint256 g = gasleft();
+        reg.suspend(F, batch);
+        uint256 txGas = g - gasleft() + TX_BASE + 1_400 * 368; // calldata: 20 non-zero + 12 zero bytes each
+        console.log("suspend a batch of 1,400: tx gas", txGas);
+        console.log("  per contract", txGas / 1_400);
+        console.log("  room under the 2^24 cap", TX_CAP - txGas);
+        require(txGas < TX_CAP, "exceeds Ethereum's per-transaction gas cap");
+        require(!tm.accessList(addr(1_399)), "still listed");
+    }
+}
+
+/// @dev The worst suspend batch: the deepest level of 200 chains of depth 8. Each leaf brings 7 ancestors
+///      that this transaction has not read yet, which the membership check walks.
+contract FactoryRegistrySuspendDeepGas is RegistryGasBase {
+    uint256 constant CHAINS = 200;
+
+    function setUp() public virtual override {
+        super.setUp();
+        for (uint256 c = 0; c < CHAINS; c++) {
+            address parent = F;
+            for (uint256 level = 1; level <= 8; level++) {
+                address child = addr(c * 16 + level);
+                address[] memory one = new address[](1);
+                one[0] = child;
+                vm.prank(parent);
+                reg.register(one);
+                parent = child;
+            }
+        }
+    }
+
+    function test_suspend_deepest_leaves_200() public {
+        address[] memory batch = new address[](CHAINS);
+        for (uint256 c = 0; c < CHAINS; c++) batch[c] = addr(c * 16 + 8);
+        uint256 g = gasleft();
+        reg.suspend(F, batch);
+        uint256 txGas = g - gasleft() + TX_BASE + CHAINS * 368;
+        console.log("suspend 200 leaves of depth 8: tx gas", txGas);
+        console.log("  per contract", txGas / CHAINS);
+        require(!tm.accessList(addr(8)), "still listed");
+    }
+}
+
+/// @dev One relist batch of a suspended flat tree. Adding to the list writes a zero slot, so it costs more
+///      than suspend's removal.
+contract FactoryRegistryRelistGas is RegistryGasBase {
+    uint256 constant N = 300;
+
+    function workersEach() internal pure override returns (uint256) {
+        return N;
+    }
+
+    function setUp() public override {
+        super.setUp();
+        address[] memory all = new address[](N);
+        for (uint256 i = 0; i < N; i++) all[i] = addr(i);
+        reg.suspend(F, all);
+    }
+
+    function test_relist_flat_300() public {
+        address[] memory batch = new address[](N);
+        for (uint256 i = 0; i < N; i++) batch[i] = addr(i);
+        uint256 g = gasleft();
+        reg.relist(F, batch);
+        uint256 txGas = g - gasleft() + TX_BASE + N * 368;
+        console.log("relist 300 flat: tx gas", txGas);
+        console.log("  per contract", txGas / N);
+        require(tm.accessList(addr(N - 1)), "not listed");
+    }
+}
+
+/// @dev The worst relist batch: the deepest level of 200 chains of depth 8, as in the suspend case.
+contract FactoryRegistryRelistDeepGas is FactoryRegistrySuspendDeepGas {
+    function setUp() public override {
+        super.setUp();
+        address[] memory leaves = new address[](CHAINS);
+        for (uint256 c = 0; c < CHAINS; c++) leaves[c] = addr(c * 16 + 8);
+        reg.suspend(F, leaves);
+    }
+
+    function test_relist_deepest_leaves_200() public {
+        address[] memory batch = new address[](CHAINS);
+        for (uint256 c = 0; c < CHAINS; c++) batch[c] = addr(c * 16 + 8);
+        uint256 g = gasleft();
+        reg.relist(F, batch);
+        uint256 txGas = g - gasleft() + TX_BASE + CHAINS * 368;
+        console.log("relist 200 leaves of depth 8: tx gas", txGas);
+        console.log("  per contract", txGas / CHAINS);
+        require(tm.accessList(addr(8)), "not listed");
     }
 }
 
