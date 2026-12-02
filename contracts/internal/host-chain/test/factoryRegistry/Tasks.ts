@@ -7,6 +7,7 @@ import { loadFixture } from "@nomicfoundation/hardhat-network-helpers";
 
 import { deployOnChainFixture } from "../onChain/OnChain.fixture";
 import { runsCurrentBuild } from "../../utils/upgrade";
+import { pinnedRead } from "../../tasks/factoryRegistry";
 
 const { ethers, upgrades } = hre;
 
@@ -453,5 +454,16 @@ describe("FactoryRegistry tasks", function () {
     const logs = await logsOf(() => hre.run("task:setTreeLimit", { factory: other.address, limit: 500 }));
     expect(logs).to.match(/limit already 500 - nothing to do/);
     await expectRejection(hre.run("task:setTreeLimit", { factory: worker.address, limit: 5 }), /not an approved factory/);
+  });
+
+  it("retries a pinned read that reaches a node without the block", async function () {
+    let calls = 0;
+    const read = async () => {
+      calls++;
+      if (calls < 3) throw new Error("block not found: 0xbb067e"); // seen on Sepolia's public RPC
+      return 42;
+    };
+    expect(await pinnedRead(read)).to.equal(42);
+    expect(calls).to.equal(3);
   });
 });
