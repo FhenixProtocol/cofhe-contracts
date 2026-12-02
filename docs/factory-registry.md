@@ -31,9 +31,12 @@ A batch file runs as one transaction, so its calls succeed or fail together.
 | `task:deployFactoryRegistry` | Deploy the registry once per chain. The admin is `SAFE_ADMIN_ADDRESS` (or the signer), with the TaskManager's admin delay. | `npx hardhat task:deployFactoryRegistry --network <network>` |
 | `task:grantRegistryRole` | Give the registry `ACCESS_LIST_MANAGER_ROLE` on the TaskManager. It first checks the proxy code, the build, the TaskManager pointer, the admin and the admin delay. | `npx hardhat task:grantRegistryRole --network <network>` |
 | `task:setRegistryRevoker` | Give an ops key `REVOKER_ROLE`, or take it back. The role can only remove access. | `npx hardhat task:setRegistryRevoker --network <network> --account <address> [--revoke true]` |
-| `task:approveFactory` | Approve a factory, so it can register contracts. | `npx hardhat task:approveFactory --network <network> --factory <address>` |
-| `task:adoptIntoRegistry` | Move entries that ops added to the list by hand into a tree. They keep access, with no gap. Without `--parent`, they become approved factories. | `npx hardhat task:adoptIntoRegistry --network <network> --accounts <a,b> [--parent <address>]` |
+| `task:approveFactory` | Approve a factory, so it can register contracts. `--limit` sets how many its tree can hold: 0 (the default) means 500, at most 65,535. | `npx hardhat task:approveFactory --network <network> --factory <address> [--limit <n>]` |
+| `task:adoptIntoRegistry` | Move entries that ops added to the list by hand into a tree. They keep access, with no gap. Without `--parent`, they become approved factories, with `--limit` as for `approveFactory`. | `npx hardhat task:adoptIntoRegistry --network <network> --accounts <a,b> [--parent <address> \| --limit <n>]` |
+| `task:setTreeLimit` | Change how many contracts a factory's tree can hold. A lower limit removes nothing: it only stops new registrations. | `npx hardhat task:setTreeLimit --network <network> --factory <address> --limit <n>` |
 | `task:revokeAccess` | Take access away. A tree node is unregistered with everything below it; any other account is removed from the list by hand. | `npx hardhat task:revokeAccess --network <network> --accounts <a,b>` |
+| `task:suspendFactory` | Cut off a whole factory, of any size. It stops the tree from registering, then takes its contracts off the list in batches. Registry entries stay. | `npx hardhat task:suspendFactory --network <network> --factory <address> [--batch 500]` |
+| `task:resumeFactory` | Restore a suspended factory: put its contracts back on the list in batches, then let the tree register again. | `npx hardhat task:resumeFactory --network <network> --factory <address> [--batch 300]` |
 | `task:upgradeFactoryRegistry` | Upgrade the registry in place, after the storage-layout check. `--onlyvalidate true` stops after the check. | `npx hardhat task:upgradeFactoryRegistry --network <network> [--onlyvalidate true]` |
 | `task:inspectFactoryRegistry` | Print the registry's state: build, admin, delay, TaskManager, role, and the Safe's roles. Sends nothing. | `npx hardhat task:inspectFactoryRegistry --network <network>` |
 
@@ -76,7 +79,7 @@ Do these steps on each testnet first, then on each mainnet.
 5. **Approve each partner factory.** For a factory that ops already added to the list by hand, use the migration steps below instead.
 
    ```bash
-   npx hardhat task:approveFactory --network <network> --factory <factory>
+   npx hardhat task:approveFactory --network <network> --factory <factory> [--limit <n>]
    ```
 
    If another tree registered the factory's address first, `approveFactory` takes it back only as one Safe batch: set `SAFE_ADMIN_ADDRESS` and leave `SAFE_OWNER_KEY` unset. Without a Safe, run `task:revokeAccess`, then `task:approveFactory`.
@@ -110,7 +113,7 @@ Use this when a partner contract holds `ACCESS_LIST_MANAGER_ROLE` on the TaskMan
 3. **Adopt the partner contract as an approved factory.**
 
    ```bash
-   npx hardhat task:adoptIntoRegistry --network <network> --accounts <partner contract>
+   npx hardhat task:adoptIntoRegistry --network <network> --accounts <partner contract> [--limit <n>]
    ```
 
 4. **Adopt its contracts below it.**
@@ -131,8 +134,35 @@ npx hardhat task:revokeAccess --network <network> --accounts <a,b>
 ```
 
 - The task shows what it removes, and asks to confirm.
-- Unregistering a factory removes every contract below it.
+- Unregistering a factory removes every contract below it, in one transaction. That fits about 500 contracts. For a larger factory, suspend it.
 - While the access list is disabled, the TaskManager checks only the deny list, so a removal blocks nothing yet. To block an address then, use `task:addToDenyList`.
+
+## Suspend a factory
+
+Use this to cut off a factory of any size. `REVOKER_ROLE` signs it, so an ops key can act without the Safe.
+
+```bash
+npx hardhat task:suspendFactory --network <network> --factory <factory>
+```
+
+1. The task walks the factory's tree and keeps the contracts still on the list. It sends nothing for this.
+2. Batch 1 holds only the factory. From that block, no contract in the tree can register, and the factory loses access.
+3. The task walks the tree again, now frozen, and sends the rest in batches of 500. That size fits one transaction for any tree shape.
+4. Run it again to check. It ends with `0 contracts on the list`.
+
+With a Safe batch file, the first run writes only batch 1. Execute it, then run the task again: it writes all the remaining batches, one file each (`--out` or `SAFE_BATCH_OUT` is the name prefix). Execute them in order.
+
+A partner cannot make a batch fail: `suspend` skips any address that left the tree in the meantime.
+
+The registry entries stay, so the factory can be restored. `FACTORY_APPROVER_ROLE` (the Safe) signs it:
+
+```bash
+npx hardhat task:resumeFactory --network <network> --factory <factory>
+```
+
+It mirrors the suspend. It walks the tree, puts the contracts back on the list in batches of 300 (that size fits any tree shape), and calls `resume` last: `resume` puts the factory back on the list, and only then can the tree register again. With a Safe batch file it writes every batch at once, `resume` last; execute them in order. Run it again to check.
+
+To free the addresses for reuse instead, unregister them, branch by branch for a tree of more than about 500.
 
 ## Stop the registry in an emergency
 

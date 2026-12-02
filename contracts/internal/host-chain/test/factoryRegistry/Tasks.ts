@@ -339,4 +339,119 @@ describe("FactoryRegistry tasks", function () {
     await hre.run("task:upgradeFactoryRegistry", { yes: true }); // re-run: nothing to do
     await hre.run("task:inspectFactoryRegistry", {});
   });
+
+  /** An approved factory with 3 direct children, one of which has 2 of its own: 6 contracts below the factory. */
+  async function suspendableTree() {
+    const f = await loadFixture(fixture);
+    const registry = await ready();
+    await hre.run("task:approveFactory", { factory: f.factory.address });
+    const direct = [f.worker.address, ethers.Wallet.createRandom().address, ethers.Wallet.createRandom().address];
+    await (await registry.connect(f.factory).register(direct)).wait();
+    const deeper = [ethers.Wallet.createRandom().address, ethers.Wallet.createRandom().address];
+    await (await registry.connect(f.worker).register(deeper)).wait();
+    return { ...f, registry, all: [f.factory.address, ...direct, ...deeper] };
+  }
+
+  it("suspends a tree in batches: the first closes registration, and a re-run sends nothing", async function () {
+    const { tm, registry, factory, worker, all } = await suspendableTree();
+    await hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true });
+
+    expect(await registry.isSuspended(factory.address)).to.equal(true);
+    for (const a of all) expect(await tm.accessList(a)).to.equal(false);
+    expect(await registry.treeSizeOf(factory.address)).to.equal(5n); // registry entries stay
+    // Off the list now, so register stops at that check; a still-listed one gets FactoryIsSuspended (contract tests).
+    // Decoded from the revert data: the gas reporter in CI drops the error name from the message.
+    await expect(registry.connect(worker).register([ethers.Wallet.createRandom().address])).to.be.revertedWithCustomError(
+      registry,
+      "CallerNotOnAccessList",
+    );
+
+    const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, yes: true }));
+    expect(logs).to.match(/0 contracts on the list - nothing to do/);
+    await expectRejection(hre.run("task:suspendFactory", { factory: factory.address, batch: 0, yes: true }), /--batch must be/);
+  });
+
+  it("with a Safe, writes batch 1 alone, then every remaining batch in one run once batch 1 has executed", async function () {
+    const { tm, registry, owner, factory, all } = await suspendableTree();
+    const safe = ethers.Wallet.createRandom().address;
+    await (await registry.connect(owner).grantRole(await registry.REVOKER_ROLE(), safe)).wait();
+    await (await registry.connect(owner).renounceRole(await registry.REVOKER_ROLE(), owner.address)).wait();
+    process.env.SAFE_ADMIN_ADDRESS = safe;
+    const out = tempFile("suspend");
+
+    const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    expect(logs).to.match(/Execute batch 1 first/);
+    const first = JSON.parse(fs.readFileSync(`${out}-1.json`, "utf8")).transactions;
+    expect(first).to.have.length(1);
+    expect(first[0].data).to.equal(registry.interface.encodeFunctionData("suspend", [factory.address, [factory.address]]));
+    expect(fs.existsSync(`${out}-2.json`)).to.equal(false);
+    for (const a of all) expect(await tm.accessList(a)).to.equal(true);
+
+    // The Safe executes batch 1.
+    await hre.network.provider.send("hardhat_impersonateAccount", [safe]);
+    await hre.network.provider.send("hardhat_setBalance", [safe, "0xde0b6b3a7640000"]);
+    const signer = await ethers.getSigner(safe);
+    await (await signer.sendTransaction({ to: first[0].to, data: first[0].data })).wait();
+    expect(await registry.isSuspended(factory.address)).to.equal(true);
+
+    // The 5 contracts left, in batches of 3: both files in one run.
+    await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    expect(JSON.parse(fs.readFileSync(`${out}-2.json`, "utf8")).transactions).to.have.length(1);
+    expect(fs.existsSync(`${out}-3.json`)).to.equal(true);
+    expect(fs.existsSync(`${out}-4.json`)).to.equal(false);
+  });
+
+  it("restores a suspended tree in batches, the factory last, so the whole tree can register again", async function () {
+    const { tm, registry, factory, worker, all } = await suspendableTree();
+    await hre.run("task:suspendFactory", { factory: factory.address, yes: true });
+    for (const a of all) expect(await tm.accessList(a)).to.equal(false);
+
+    await hre.run("task:resumeFactory", { factory: factory.address, batch: 2, yes: true });
+    expect(await registry.isSuspended(factory.address)).to.equal(false);
+    for (const a of all) expect(await tm.accessList(a)).to.equal(true);
+    await (await registry.connect(factory).register([ethers.Wallet.createRandom().address])).wait();
+    await (await registry.connect(worker).register([ethers.Wallet.createRandom().address])).wait();
+
+    const logs = await logsOf(() => hre.run("task:resumeFactory", { factory: factory.address, yes: true }));
+    expect(logs).to.match(/every contract on the list - nothing to do/);
+    await expectRejection(hre.run("task:resumeFactory", { factory: worker.address, yes: true }), /not an approved factory/); // a mistyped address
+  });
+
+  it("with a Safe, writes every restore batch at once, resume last", async function () {
+    const { registry, owner, factory } = await suspendableTree();
+    await hre.run("task:suspendFactory", { factory: factory.address, yes: true });
+    const safe = ethers.Wallet.createRandom().address;
+    await (await registry.connect(owner).grantRole(await registry.FACTORY_APPROVER_ROLE(), safe)).wait();
+    await (await registry.connect(owner).renounceRole(await registry.FACTORY_APPROVER_ROLE(), owner.address)).wait();
+    process.env.SAFE_ADMIN_ADDRESS = safe;
+    const out = tempFile("resume");
+
+    const logs = await logsOf(() => hre.run("task:resumeFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    expect(logs).to.match(/Execute the batches in order/);
+    // 5 contracts below the factory in batches of 3, then resume: 3 files.
+    expect(fs.existsSync(`${out}-1.json`) && fs.existsSync(`${out}-2.json`)).to.equal(true);
+    const last = JSON.parse(fs.readFileSync(`${out}-3.json`, "utf8")).transactions;
+    expect(last[0].data).to.equal(registry.interface.encodeFunctionData("resume", [factory.address]));
+    expect(fs.existsSync(`${out}-4.json`)).to.equal(false);
+    expect(await registry.isSuspended(factory.address)).to.equal(true);
+  });
+
+  it("sets a factory's tree limit at approval, at adoption, and later", async function () {
+    const { tm, owner, factory, other, worker } = await loadFixture(fixture);
+    const registry = await ready();
+    await expectRejection(hre.run("task:approveFactory", { factory: factory.address, limit: 65_536 }), /--limit must be 0/);
+    await hre.run("task:approveFactory", { factory: factory.address, limit: 65_535 });
+    expect(await registry.treeLimitOf(factory.address)).to.equal(65_535n);
+
+    await (await tm.connect(owner).addToAccessList([other.address, worker.address])).wait();
+    await expectRejection(hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address, limit: 10 }), /factories only/);
+    await hre.run("task:adoptIntoRegistry", { accounts: other.address, limit: 10 });
+    expect(await registry.treeLimitOf(other.address)).to.equal(10n);
+
+    await hre.run("task:setTreeLimit", { factory: other.address, limit: 0 });
+    expect(await registry.treeLimitOf(other.address)).to.equal(500n);
+    const logs = await logsOf(() => hre.run("task:setTreeLimit", { factory: other.address, limit: 500 }));
+    expect(logs).to.match(/limit already 500 - nothing to do/);
+    await expectRejection(hre.run("task:setTreeLimit", { factory: worker.address, limit: 5 }), /not an approved factory/);
+  });
 });
