@@ -360,7 +360,11 @@ describe("FactoryRegistry tasks", function () {
     for (const a of all) expect(await tm.accessList(a)).to.equal(false);
     expect(await registry.treeSizeOf(factory.address)).to.equal(5n); // registry entries stay
     // Off the list now, so register stops at that check; a still-listed one gets FactoryIsSuspended (contract tests).
-    await expectRejection(registry.connect(worker).register.staticCall([ethers.Wallet.createRandom().address]), /CallerNotOnAccessList/);
+    // Decoded from the revert data: the gas reporter in CI drops the error name from the message.
+    await expect(registry.connect(worker).register([ethers.Wallet.createRandom().address])).to.be.revertedWithCustomError(
+      registry,
+      "CallerNotOnAccessList",
+    );
 
     const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, yes: true }));
     expect(logs).to.match(/0 contracts on the list - nothing to do/);
