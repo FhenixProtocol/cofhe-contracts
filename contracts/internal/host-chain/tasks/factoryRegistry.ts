@@ -621,15 +621,31 @@ const PAGE = 1_000;
 // shortcut: plain parallel eth_calls, not Multicall3 (absent on local chains); switch if an RPC rate-limits.
 const READS_IN_FLIGHT = 50;
 
+/**
+ * A read pinned to one block, retried: a public RPC balances calls across nodes, so a read can reach a
+ * node that does not have that block yet ("block not found"), or be rate limited. Reads are idempotent.
+ */
+export async function pinnedRead<R>(read: () => Promise<R>): Promise<R> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read();
+    } catch (e) {
+      if (attempt === 5) throw e;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 1_000));
+    }
+  }
+}
+
 async function inGroups<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
-  for (let i = 0; i < items.length; i += READS_IN_FLIGHT) out.push(...(await Promise.all(items.slice(i, i + READS_IN_FLIGHT).map(read))));
+  const retried = (item: T) => pinnedRead(() => read(item));
+  for (let i = 0; i < items.length; i += READS_IN_FLIGHT) out.push(...(await Promise.all(items.slice(i, i + READS_IN_FLIGHT).map(retried))));
   return out;
 }
 
 /** The contracts in `factory`'s tree that are on the TaskManager list (or off it) at `blockTag`, the factory first, then by depth. */
 async function treeMembers(registry: any, tm: any, factory: string, blockTag: number, onList: boolean): Promise<string[]> {
-  const size = Number(await registry.treeSizeOf(factory, { blockTag }));
+  const size = Number(await pinnedRead(() => registry.treeSizeOf(factory, { blockTag })));
   const children = async (node: string) => {
     const n = Number(await registry.childCount(node, { blockTag }));
     const kids: string[] = [];
@@ -705,7 +721,7 @@ task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering
 
     const pending = async () => {
       const block = await ethers.provider.getBlockNumber();
-      return { suspended: (await registry.isSuspended(factory, { blockTag: block })) as boolean, listed: await treeMembers(registry, tm, factory, block, true) };
+      return { suspended: (await pinnedRead(() => registry.isSuspended(factory, { blockTag: block }))) as boolean, listed: await treeMembers(registry, tm, factory, block, true) };
     };
     let { suspended, listed } = await pending();
     if (suspended && listed.length === 0) {
@@ -808,7 +824,7 @@ task("task:resumeFactory", "Restore a suspended factory: put its contracts back 
     const pending = async () => {
       const block = await ethers.provider.getBlockNumber();
       const offList = await treeMembers(registry, tm, factory, block, false);
-      return { suspended: (await registry.isSuspended(factory, { blockTag: block })) as boolean, offList: offList.filter((a) => a !== factory) };
+      return { suspended: (await pinnedRead(() => registry.isSuspended(factory, { blockTag: block }))) as boolean, offList: offList.filter((a) => a !== factory) };
     };
     const { suspended, offList } = await pending();
     if (!suspended && offList.length === 0) {
