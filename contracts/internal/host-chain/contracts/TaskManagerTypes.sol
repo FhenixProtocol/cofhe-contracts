@@ -34,6 +34,7 @@ interface ITaskManagerErrors {
     // Operation-specific errors
     error RandomFunctionNotSupported();
     error DecryptFunctionNotSupported();
+    error UnsupportedFunction(uint8 funcId);
 
     error ACLNotAllowed(uint256 handle, address account);
 

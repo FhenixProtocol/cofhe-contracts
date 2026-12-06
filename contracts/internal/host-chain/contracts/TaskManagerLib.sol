@@ -39,6 +39,14 @@ library TaskManagerLib {
                funcId == FunctionId.cast;
     }
 
+    // FunctionId keeps reserved and legacy ids (_0, _1, sealoutput, _5, _31) that the coprocessor
+    // cannot run; a task on one mints a handle that never resolves.
+    function isTaskOperation(FunctionId funcId) internal pure returns (bool) {
+        return funcId == FunctionId.cast ||
+               funcId == FunctionId.select ||
+               (funcId >= FunctionId.sub && funcId <= FunctionId.square);
+    }
+
     function isPlaintextOperation(FunctionId funcId) internal pure returns (bool) {
         return funcId == FunctionId.random || funcId == FunctionId.trivialEncrypt;
     }
@@ -258,6 +266,10 @@ library TaskManagerLib {
 
         if (funcId == FunctionId.decrypt) {
             revert E.DecryptFunctionNotSupported();
+        }
+
+        if (!isTaskOperation(funcId)) {
+            revert E.UnsupportedFunction(uint8(funcId));
         }
 
         if (!isValidType(returnType)) {
