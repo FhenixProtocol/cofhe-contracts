@@ -34,6 +34,12 @@ const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036414
 const INTENDED_REJECTIONS: Record<string, string> = {
   "ct select cond zone 1, branches zone 0": "InvalidTypeOrSecurityZone",
   "ct select cond zone 0, branches zone 1": "InvalidTypeOrSecurityZone",
+  "ct f=2 unary euint32": "InvalidInputsAmount", // cast with no target type
+  "ct add euint8 labeled euint128": "ReturnTypeMismatch",
+  "ct not euint32 labeled euint64": "ReturnTypeMismatch",
+  "ct select euint32 labeled ebool": "ReturnTypeMismatch",
+  "ct cast euint8->euint128 labeled euint8": "ReturnTypeMismatch",
+  "ct trivial euint8 labeled euint64": "ReturnTypeMismatch",
 };
 const RESERVED_FUNCTION_IDS = [0, 1, 3, 5, 31]; // _0, _1, sealoutput, _5, _31
 for (const f of RESERVED_FUNCTION_IDS) for (const shape of ["binary euint32", "unary euint32", "no inputs"])
@@ -137,6 +143,13 @@ describe("TaskManager differential (master vs branch)", function () {
     add("ct select branch zone mismatch", ct(4, F.select, [h(0), h(4), h(4, 1)], []));
     add("ct select cond zone 1, branches zone 0", ct(4, F.select, [h(0, 1), h(4), h(4, 0, 1n)], []));
     add("ct select cond zone 0, branches zone 1", ct(4, F.select, [h(0), h(4, 1), h(4, 1, 1n)], []));
+    add("ct add euint8 labeled euint128", ct(6, 8, [h(2), h(2, 0, 1n)], []));
+    add("ct not euint32 labeled euint64", ct(5, F.not, [h(4)], []));
+    add("ct select euint32 labeled ebool", ct(0, F.select, [h(0), h(4), h(4, 0, 1n)], []));
+    add("ct cast euint8->euint128 labeled euint8", ct(2, F.cast, [h(2)], [6n]));
+    add("ct trivial euint8 labeled euint64", ct(5, F.trivialEncrypt, [], [1n, 2n, 0n]));
+    add("ct lt euint32 labeled euint32 (comparisons exempt)", ct(4, 20, [h(4), h(4, 0, 1n)], []), 1, undefined, true);
+    add("ct lt euint32 labeled ebool (comparisons exempt)", ct(0, 20, [h(4), h(4, 0, 1n)], []), 1, undefined, true);
     add("ct binary type mismatch", ct(4, 8, [h(4), h(5)], []));
     add("ct binary zone mismatch", ct(4, 8, [h(4), h(4, 1)], []));
     add("ct binary zone 1 ok", ct(4, 8, [h(4, 1), h(4, 1, 1n)], []));

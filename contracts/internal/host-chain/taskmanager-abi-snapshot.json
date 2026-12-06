@@ -331,6 +331,27 @@
   {
     "inputs": [
       {
+        "internalType": "string",
+        "name": "operation",
+        "type": "string"
+      },
+      {
+        "internalType": "uint8",
+        "name": "returnType",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint256",
+        "name": "expected",
+        "type": "uint256"
+      }
+    ],
+    "name": "ReturnTypeMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint8",
         "name": "bits",
         "type": "uint8"
