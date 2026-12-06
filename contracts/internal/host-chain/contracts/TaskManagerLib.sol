@@ -214,6 +214,10 @@ library TaskManagerLib {
         if ((TMCommon.getSecAndTypeFromHash(encryptedHashes[1] ^ encryptedHashes[2])) != 0) {
             revert E.InvalidTypeOrSecurityZone("select");
         }
+        // The result takes the condition's zone, and the engine cannot mix ciphertexts across zones.
+        if (TMCommon.getSecurityZoneFromHash(encryptedHashes[0]) != TMCommon.getSecurityZoneFromHash(encryptedHashes[1])) {
+            revert E.InvalidTypeOrSecurityZone("select");
+        }
 
         uint8 uintType = TMCommon.getUintTypeFromHash(encryptedHashes[0]);
         if ((uintType ^ Utils.EBOOL_TFHE) != 0) {

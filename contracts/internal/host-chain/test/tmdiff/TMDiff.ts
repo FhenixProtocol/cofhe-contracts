@@ -4,7 +4,8 @@
 // revert data, every log and the ACL permissions on returned handles, byte for byte.
 //
 // The baseline is the TaskManager artifact of master b5c20ed, the last build before TaskManagerLib.
-// Behaviour must stay identical to it; only gas differs. The file keeps only the artifact's abi,
+// Behaviour must stay identical to it; only gas differs, except for the cases in
+// INTENDED_REJECTIONS, which this build must revert with the named error. The file keeps only the artifact's abi,
 // bytecode and sha, and the bytecode must need no linking: a build after TaskManagerLib does, so
 // refreshing it to a newer commit also means linking TaskManagerLib before the deploy below.
 import { deployLinkedTaskManagerFactory } from "../taskManagerFactory";
@@ -27,6 +28,12 @@ const F = { cast: 2, select: 4, decrypt: 6, not: 12, trivialEncrypt: 26, random:
 const BINARY = [7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 28, 29];
 const UINT256_MAX = 2n ** 256n - 1n;
 const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+// Case name -> error this build reverts with where the baseline accepted the call (intake hardening).
+const INTENDED_REJECTIONS: Record<string, string> = {
+  "ct select cond zone 1, branches zone 0": "InvalidTypeOrSecurityZone",
+  "ct select cond zone 0, branches zone 1": "InvalidTypeOrSecurityZone",
+};
 
 type Tx = { fn: string; args: any[] };
 type Case = { name: string; pre?: Tx[]; data: string; mode: number; expectOk?: boolean };
@@ -124,6 +131,8 @@ describe("TaskManager differential (master vs branch)", function () {
     add("ct select non-bool cond", ct(4, F.select, [h(4), h(4), h(4)], []));
     add("ct select branch type mismatch", ct(4, F.select, [h(0), h(4), h(5)], []));
     add("ct select branch zone mismatch", ct(4, F.select, [h(0), h(4), h(4, 1)], []));
+    add("ct select cond zone 1, branches zone 0", ct(4, F.select, [h(0, 1), h(4), h(4, 0, 1n)], []));
+    add("ct select cond zone 0, branches zone 1", ct(4, F.select, [h(0), h(4, 1), h(4, 1, 1n)], []));
     add("ct binary type mismatch", ct(4, 8, [h(4), h(5)], []));
     add("ct binary zone mismatch", ct(4, 8, [h(4), h(4, 1)], []));
     add("ct binary zone 1 ok", ct(4, 8, [h(4, 1), h(4, 1, 1n)], []));
@@ -293,7 +302,7 @@ describe("TaskManager differential (master vs branch)", function () {
         : [...coder.decode(["uint256[]"], res.args.ret)[0]];
       const allowedAfter = await Promise.all(handles.map((handle) => tm.isAllowed(handle, probeAddr)));
       out.push({ status: r.status, logs, allowedAfter });
-      return { out, ok: res.args.success as boolean, gas: r.gasUsed as bigint };
+      return { out, ok: res.args.success as boolean, ret: res.args.ret as string, gas: r.gasUsed as bigint };
     };
 
     const mismatches: string[] = [];
@@ -304,6 +313,13 @@ describe("TaskManager differential (master vs branch)", function () {
       if (b.ok) okCount++;
       gasBase += b.gas; gasCand += k.gas;
       if (c.expectOk !== undefined && b.ok !== c.expectOk) throw new Error(`matrix self-check failed on baseline: ${c.name} ok=${b.ok}`);
+      const rejection = INTENDED_REJECTIONS[c.name];
+      if (rejection) {
+        if (!b.ok) throw new Error(`intended rejection already reverts on baseline: ${c.name}`);
+        const selector = CandTM.interface.getError(rejection)!.selector;
+        if (k.ok || !k.ret.startsWith(selector)) mismatches.push(`${c.name}\n  expected revert ${rejection}, got ok=${k.ok} ret=${k.ret}`);
+        continue;
+      }
       const bj = JSON.stringify(b.out, (_, v) => (typeof v === "bigint" ? v.toString() : v));
       const kj = JSON.stringify(k.out, (_, v) => (typeof v === "bigint" ? v.toString() : v));
       if (bj !== kj) mismatches.push(`${c.name}\n  baseline:  ${bj}\n  candidate: ${kj}`);
