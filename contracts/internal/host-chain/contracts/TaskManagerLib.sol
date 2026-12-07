@@ -244,9 +244,6 @@ library TaskManagerLib {
         if (funcId == FunctionId.trivialEncrypt) {
             expected = extraInputs[1];
         } else if (funcId == FunctionId.cast) {
-            if (extraInputs.length != 1) {
-                revert E.InvalidInputsAmount(functionName, extraInputs.length, 1);
-            }
             expected = extraInputs[0];
         } else if (funcId == FunctionId.select) {
             expected = TMCommon.getUintTypeFromHash(encryptedHashes[1]);
@@ -260,18 +257,19 @@ library TaskManagerLib {
     }
 
     function validateExtraInputs(uint256[] memory extraInputs, FunctionId funcId, string memory functionName, int32 securityZoneMin, int32 securityZoneMax) internal pure {
-        // The amount of inputs shouldn't be validated here
-        // We validate that the amount of all the inputs (encrypted and plaintext) is not greater than 3
-        // And then we validate that the amount of encrypted inputs is correct
-        // The above forces the amount of extra inputs to be correct
-
         if (funcId == FunctionId.trivialEncrypt) {
+            if (extraInputs.length != 3) {
+                revert E.InvalidInputsAmount(functionName, extraInputs.length, 3);
+            }
             validateTrivialEncryptInputs(extraInputs, securityZoneMin, securityZoneMax);
         } else if (funcId == FunctionId.cast) {
+            if (extraInputs.length != 1) {
+                revert E.InvalidInputsAmount(functionName, extraInputs.length, 1);
+            }
             if (!isValidTypeUint256(extraInputs[0])) {
                 revert E.UnsupportedType(extraInputs[0]);
             }
-        } else {
+        } else if (extraInputs.length != 0) {
             revert E.InvalidOperationInputs(functionName);
         }
     }
@@ -309,14 +307,12 @@ library TaskManagerLib {
         }
 
         validateEncryptedInputs(encryptedHashes, funcId, functionName, acl, securityZoneMin, securityZoneMax);
-        if (extraInputs.length > 0) {
-            validateExtraInputs(extraInputs, funcId, functionName, securityZoneMin, securityZoneMax);
-        }
+        validateExtraInputs(extraInputs, funcId, functionName, securityZoneMin, securityZoneMax);
+        validateReturnType(returnType, funcId, functionName, encryptedHashes, extraInputs);
 
         uint256[] memory inputs = TMCommon.combineInputs(encryptedHashes, extraInputs);
 
         int32 securityZone = getSecurityZone(funcId, encryptedHashes, extraInputs);
-        validateReturnType(returnType, funcId, functionName, encryptedHashes, extraInputs);
         uint256 ctHash = TMCommon.calcPlaceholderKey(returnType, securityZone, inputs, funcId);
 
         acl.allowTransient(ctHash, msg.sender, address(this));

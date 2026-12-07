@@ -34,6 +34,12 @@ const INTENDED_REJECTIONS: Record<string, string> = {
   "ct select cond zone 1, branches zone 0": "InvalidTypeOrSecurityZone",
   "ct select cond zone 0, branches zone 1": "InvalidTypeOrSecurityZone",
   "ct f=2 unary euint32": "InvalidInputsAmount", // cast with no target type
+  "ct f=26 binary euint32": "InvalidInputsAmount", // trivialEncrypt with no plaintext inputs
+  "ct f=26 no inputs": "InvalidInputsAmount",
+  "ct trivial too few extra": "InvalidInputsAmount",
+  "ct trivial one extra": "InvalidInputsAmount",
+  "ct trivial 2 enc + 1 extra": "InvalidInputsAmount",
+  "ct cast 2 extra": "InvalidInputsAmount",
   "ct add euint8 labeled euint128": "ReturnTypeMismatch",
   "ct not euint32 labeled euint64": "ReturnTypeMismatch",
   "ct select euint32 labeled ebool": "ReturnTypeMismatch",
@@ -125,6 +131,11 @@ describe("TaskManager differential (master vs branch)", function () {
       add(`ct trivial t=${t} z=${z} v=${v}`, ct(t, F.trivialEncrypt, [], [v, BigInt(t), z]));
     for (const toType of [1n, 8n, 256n]) add(`ct trivial toType=${toType}`, ct(4, F.trivialEncrypt, [], [1n, toType, 0n]));
     add("ct trivial too few extra", ct(4, F.trivialEncrypt, [], [1n, 4n]));
+    add("ct trivial one extra", ct(4, F.trivialEncrypt, [], [1n]));
+    add("ct trivial 2 enc + 1 extra", ct(4, F.trivialEncrypt, [h(4), h(4, 0, 1n)], [1n]));
+    add("ct cast 2 extra", ct(4, F.cast, [h(4)], [4n, 4n]));
+    add("ct unary 1 extra", ct(4, F.not, [h(4)], [1n]));
+    add("ct binary 1 extra", ct(4, 8, [h(4), h(4, 0, 1n)], [1n]));
     for (const rt of [1, 8, 9, 255]) add(`ct bad returnType ${rt}`, ct(rt, 8, [h(4), h(4, 0, 1n)], []));
     add("ct random rejected", ct(4, F.random, [], [1n, 0n]));
     add("ct decrypt rejected", ct(4, F.decrypt, [h(4)], []));
