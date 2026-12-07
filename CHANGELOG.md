@@ -9,6 +9,7 @@
 
 ### Fixed
 - **`createTask` rejects a `select` whose condition is in a different security zone than its branches** (`InvalidTypeOrSecurityZone`). **Deployment Requirement:** UUPS upgrade of TaskManager with `task:upgradeTM`.
+- **`createTask` rejects reserved and legacy function ids** (`_0`, `_1`, `sealoutput`, `_5`, `_31`) with the new error `UnsupportedFunction(funcId)`. **Deployment Requirement:** UUPS upgrade of TaskManager with `task:upgradeTM`.
 
 ## v1.0.3 - 2026-11-19 - deployed to staging and testnet-v2 2026-11-19
 

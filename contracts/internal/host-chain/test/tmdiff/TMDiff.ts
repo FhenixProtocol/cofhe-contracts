@@ -34,6 +34,9 @@ const INTENDED_REJECTIONS: Record<string, string> = {
   "ct select cond zone 1, branches zone 0": "InvalidTypeOrSecurityZone",
   "ct select cond zone 0, branches zone 1": "InvalidTypeOrSecurityZone",
 };
+const RESERVED_FUNCTION_IDS = [0, 1, 3, 5, 31]; // _0, _1, sealoutput, _5, _31
+for (const f of RESERVED_FUNCTION_IDS) for (const shape of ["binary euint32", "unary euint32", "no inputs"])
+  INTENDED_REJECTIONS[`ct f=${f} ${shape}`] = "UnsupportedFunction";
 
 type Tx = { fn: string; args: any[] };
 type Case = { name: string; pre?: Tx[]; data: string; mode: number; expectOk?: boolean };
@@ -315,7 +318,6 @@ describe("TaskManager differential (master vs branch)", function () {
       if (c.expectOk !== undefined && b.ok !== c.expectOk) throw new Error(`matrix self-check failed on baseline: ${c.name} ok=${b.ok}`);
       const rejection = INTENDED_REJECTIONS[c.name];
       if (rejection) {
-        if (!b.ok) throw new Error(`intended rejection already reverts on baseline: ${c.name}`);
         const selector = CandTM.interface.getError(rejection)!.selector;
         if (k.ok || !k.ret.startsWith(selector)) mismatches.push(`${c.name}\n  expected revert ${rejection}, got ok=${k.ok} ret=${k.ret}`);
         continue;

@@ -368,6 +368,17 @@
   {
     "inputs": [
       {
+        "internalType": "uint8",
+        "name": "funcId",
+        "type": "uint8"
+      }
+    ],
+    "name": "UnsupportedFunction",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "t",
         "type": "uint256"
