@@ -233,19 +233,43 @@ library TaskManagerLib {
         }
     }
 
-    function validateExtraInputs(uint256[] memory extraInputs, FunctionId funcId, string memory functionName, int32 securityZoneMin, int32 securityZoneMax) internal pure {
-        // The amount of inputs shouldn't be validated here
-        // We validate that the amount of all the inputs (encrypted and plaintext) is not greater than 3
-        // And then we validate that the amount of encrypted inputs is correct
-        // The above forces the amount of extra inputs to be correct
+    // The handle's type byte comes from returnType and later tasks trust it, so it must be the type
+    // the op really yields. Comparisons are exempt: their handle is always ebool.
+    function validateReturnType(uint8 returnType, FunctionId funcId, string memory functionName, uint256[] memory encryptedHashes, uint256[] memory extraInputs) internal pure {
+        if (TMCommon.isComparison(funcId)) {
+            return;
+        }
 
+        uint256 expected;
         if (funcId == FunctionId.trivialEncrypt) {
+            expected = extraInputs[1];
+        } else if (funcId == FunctionId.cast) {
+            expected = extraInputs[0];
+        } else if (funcId == FunctionId.select) {
+            expected = TMCommon.getUintTypeFromHash(encryptedHashes[1]);
+        } else {
+            expected = TMCommon.getUintTypeFromHash(encryptedHashes[0]);
+        }
+
+        if (returnType != expected) {
+            revert E.ReturnTypeMismatch(functionName, returnType, expected);
+        }
+    }
+
+    function validateExtraInputs(uint256[] memory extraInputs, FunctionId funcId, string memory functionName, int32 securityZoneMin, int32 securityZoneMax) internal pure {
+        if (funcId == FunctionId.trivialEncrypt) {
+            if (extraInputs.length != 3) {
+                revert E.InvalidInputsAmount(functionName, extraInputs.length, 3);
+            }
             validateTrivialEncryptInputs(extraInputs, securityZoneMin, securityZoneMax);
         } else if (funcId == FunctionId.cast) {
+            if (extraInputs.length != 1) {
+                revert E.InvalidInputsAmount(functionName, extraInputs.length, 1);
+            }
             if (!isValidTypeUint256(extraInputs[0])) {
                 revert E.UnsupportedType(extraInputs[0]);
             }
-        } else {
+        } else if (extraInputs.length != 0) {
             revert E.InvalidOperationInputs(functionName);
         }
     }
@@ -283,9 +307,8 @@ library TaskManagerLib {
         }
 
         validateEncryptedInputs(encryptedHashes, funcId, functionName, acl, securityZoneMin, securityZoneMax);
-        if (extraInputs.length > 0) {
-            validateExtraInputs(extraInputs, funcId, functionName, securityZoneMin, securityZoneMax);
-        }
+        validateExtraInputs(extraInputs, funcId, functionName, securityZoneMin, securityZoneMax);
+        validateReturnType(returnType, funcId, functionName, encryptedHashes, extraInputs);
 
         uint256[] memory inputs = TMCommon.combineInputs(encryptedHashes, extraInputs);
 

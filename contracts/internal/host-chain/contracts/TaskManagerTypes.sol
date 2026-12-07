@@ -35,6 +35,7 @@ interface ITaskManagerErrors {
     error RandomFunctionNotSupported();
     error DecryptFunctionNotSupported();
     error UnsupportedFunction(uint8 funcId);
+    error ReturnTypeMismatch(string operation, uint8 returnType, uint256 expected);
 
     error ACLNotAllowed(uint256 handle, address account);
 
@@ -105,17 +106,17 @@ library TMCommon {
         return inputs;
     }
 
-    function getReturnType(FunctionId functionId, uint8 ctType) internal pure returns (uint8) {
-        if (functionId == FunctionId.lte ||
-            functionId == FunctionId.lt ||
-            functionId == FunctionId.gte ||
-            functionId == FunctionId.gt ||
-            functionId == FunctionId.eq ||
-            functionId == FunctionId.ne) {
-            return Utils.EBOOL_TFHE;
-        }
+    function isComparison(FunctionId functionId) internal pure returns (bool) {
+        return functionId == FunctionId.lte ||
+               functionId == FunctionId.lt ||
+               functionId == FunctionId.gte ||
+               functionId == FunctionId.gt ||
+               functionId == FunctionId.eq ||
+               functionId == FunctionId.ne;
+    }
 
-        return ctType;
+    function getReturnType(FunctionId functionId, uint8 ctType) internal pure returns (uint8) {
+        return isComparison(functionId) ? Utils.EBOOL_TFHE : ctType;
     }
 
     /// @notice Calculates the temporary hash for async operations
