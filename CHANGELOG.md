@@ -8,7 +8,7 @@
 - **`task:storage-layout --contract <Contract>`** writes the snapshot entry of one contract and keeps the others as committed, so adding a newly deployed contract does not move the baselines of the rest. `FactoryRegistry` is now in the snapshot and in the size check.
 
 ### Fixed
-- **`createTask` rejects a `select` whose condition is in a different security zone than its branches** (`InvalidTypeOrSecurityZone`); before, the task was accepted and its result never resolved. **Deployment Requirement:** UUPS upgrade of TaskManager with `task:upgradeTM`.
+- **`createTask` rejects a `select` whose condition is in a different security zone than its branches** (`InvalidTypeOrSecurityZone`). **Deployment Requirement:** UUPS upgrade of TaskManager with `task:upgradeTM`.
 
 ## v1.0.3 - 2026-11-19 - deployed to staging and testnet-v2 2026-11-19
 

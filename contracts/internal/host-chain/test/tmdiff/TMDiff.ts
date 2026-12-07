@@ -29,7 +29,7 @@ const BINARY = [7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
 const UINT256_MAX = 2n ** 256n - 1n;
 const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
-// Case name -> error this build reverts with where the baseline accepted the call (intake hardening).
+// Case name -> the error this build must revert with (intake hardening).
 const INTENDED_REJECTIONS: Record<string, string> = {
   "ct select cond zone 1, branches zone 0": "InvalidTypeOrSecurityZone",
   "ct select cond zone 0, branches zone 1": "InvalidTypeOrSecurityZone",
