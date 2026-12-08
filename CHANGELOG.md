@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **FactoryRegistry tasks take the registry address as `--registry`.** `factory-registry.json` is gone: deployed addresses are kept with the other contracts of each chain, outside the repo. `task:deployFactoryRegistry` prints the new address and no longer refuses a second deploy. `task:revokeAccess` takes `--registry` as optional; without it, it removes each account from the TaskManager list by hand. An address with no code stops the task.
+
 ## v1.0.4 - 2026-12-08
 
 ### Added
