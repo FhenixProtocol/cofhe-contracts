@@ -12,7 +12,7 @@ Run every command from `contracts/internal/host-chain`. Replace `<network>` with
 | `SAFE_ADMIN_ADDRESS` | The Fhenix Safe. It becomes the registry admin and holds every registry role. | The admin at deploy, the expected admin in `grantRegistryRole`, the Safe's roles in `inspectFactoryRegistry`, and every call that the signer cannot send |
 | `SAFE_OWNER_KEY` | Optional. A Safe owner key, for a Safe with threshold 1. | Executing through the Safe directly, instead of writing a batch file |
 
-`factory-registry.json` records the registry address for each chain. `task:deployFactoryRegistry` writes it. Commit it. When a chain is reset, delete its entry before you deploy again: the tasks stop on a recorded address that has no code.
+Every task but the deploy takes the registry proxy address as `--registry`. `task:deployFactoryRegistry` prints it. Record it with the other deployed contracts of the chain. The tasks stop on an address that has no code.
 
 ## Who sends
 
@@ -28,17 +28,17 @@ A batch file runs as one transaction, so its calls succeed or fail together.
 
 | Task | Purpose | Command |
 |---|---|---|
-| `task:deployFactoryRegistry` | Deploy the registry once per chain. The admin is `SAFE_ADMIN_ADDRESS` (or the signer), with the TaskManager's admin delay. | `npx hardhat task:deployFactoryRegistry --network <network>` |
-| `task:grantRegistryRole` | Give the registry `ACCESS_LIST_MANAGER_ROLE` on the TaskManager. It first checks the proxy code, the build, the TaskManager pointer, the admin and the admin delay. | `npx hardhat task:grantRegistryRole --network <network>` |
-| `task:setRegistryRevoker` | Give an ops key `REVOKER_ROLE`, or take it back. The role can only remove access. | `npx hardhat task:setRegistryRevoker --network <network> --account <address> [--revoke true]` |
-| `task:approveFactory` | Approve a factory, so it can register contracts. `--limit` sets how many its tree can hold: 0 (the default) means 500, at most 65,535. | `npx hardhat task:approveFactory --network <network> --factory <address> [--limit <n>]` |
-| `task:adoptIntoRegistry` | Move entries that ops added to the list by hand into a tree. They keep access, with no gap. Without `--parent`, they become approved factories, with `--limit` as for `approveFactory`. | `npx hardhat task:adoptIntoRegistry --network <network> --accounts <a,b> [--parent <address> \| --limit <n>]` |
-| `task:setTreeLimit` | Change how many contracts a factory's tree can hold. A lower limit removes nothing: it only stops new registrations. | `npx hardhat task:setTreeLimit --network <network> --factory <address> --limit <n>` |
-| `task:revokeAccess` | Take access away. A tree node is unregistered with everything below it; any other account is removed from the list by hand. | `npx hardhat task:revokeAccess --network <network> --accounts <a,b>` |
-| `task:suspendFactory` | Cut off a whole factory, of any size. It stops the tree from registering, then takes its contracts off the list in batches. Registry entries stay. | `npx hardhat task:suspendFactory --network <network> --factory <address> [--batch 500]` |
-| `task:resumeFactory` | Restore a suspended factory: put its contracts back on the list in batches, then let the tree register again. | `npx hardhat task:resumeFactory --network <network> --factory <address> [--batch 300]` |
-| `task:upgradeFactoryRegistry` | Upgrade the registry in place, after the storage-layout check. `--onlyvalidate true` stops after the check. | `npx hardhat task:upgradeFactoryRegistry --network <network> [--onlyvalidate true]` |
-| `task:inspectFactoryRegistry` | Print the registry's state: build, admin, delay, TaskManager, role, and the Safe's roles. Sends nothing. | `npx hardhat task:inspectFactoryRegistry --network <network>` |
+| `task:deployFactoryRegistry` | Deploy the registry on this chain and print its address. The admin is `SAFE_ADMIN_ADDRESS` (or the signer), with the TaskManager's admin delay. | `npx hardhat task:deployFactoryRegistry --network <network>` |
+| `task:grantRegistryRole` | Give the registry `ACCESS_LIST_MANAGER_ROLE` on the TaskManager. It first checks the proxy code, the build, the TaskManager pointer, the admin and the admin delay. | `npx hardhat task:grantRegistryRole --network <network> --registry <registry>` |
+| `task:setRegistryRevoker` | Give an ops key `REVOKER_ROLE`, or take it back. The role can only remove access. | `npx hardhat task:setRegistryRevoker --network <network> --registry <registry> --account <address> [--revoke true]` |
+| `task:approveFactory` | Approve a factory, so it can register contracts. `--limit` sets how many its tree can hold: 0 (the default) means 500, at most 65,535. | `npx hardhat task:approveFactory --network <network> --registry <registry> --factory <address> [--limit <n>]` |
+| `task:adoptIntoRegistry` | Move entries that ops added to the list by hand into a tree. They keep access, with no gap. Without `--parent`, they become approved factories, with `--limit` as for `approveFactory`. | `npx hardhat task:adoptIntoRegistry --network <network> --registry <registry> --accounts <a,b> [--parent <address> \| --limit <n>]` |
+| `task:setTreeLimit` | Change how many contracts a factory's tree can hold. A lower limit removes nothing: it only stops new registrations. | `npx hardhat task:setTreeLimit --network <network> --registry <registry> --factory <address> --limit <n>` |
+| `task:revokeAccess` | Take access away. A tree node is unregistered with everything below it; any other account is removed from the list by hand. | `npx hardhat task:revokeAccess --network <network> [--registry <registry>] --accounts <a,b>` |
+| `task:suspendFactory` | Cut off a whole factory, of any size. It stops the tree from registering, then takes its contracts off the list in batches. Registry entries stay. | `npx hardhat task:suspendFactory --network <network> --registry <registry> --factory <address> [--batch 500]` |
+| `task:resumeFactory` | Restore a suspended factory: put its contracts back on the list in batches, then let the tree register again. | `npx hardhat task:resumeFactory --network <network> --registry <registry> --factory <address> [--batch 300]` |
+| `task:upgradeFactoryRegistry` | Upgrade the registry in place, after the storage-layout check. `--onlyvalidate true` stops after the check. | `npx hardhat task:upgradeFactoryRegistry --network <network> --registry <registry> [--onlyvalidate true]` |
+| `task:inspectFactoryRegistry` | Print the registry's state: build, admin, delay, TaskManager, role, and the Safe's roles. Sends nothing. | `npx hardhat task:inspectFactoryRegistry --network <network> --registry <registry>` |
 
 Common options:
 
@@ -51,7 +51,7 @@ Common options:
 
 Do these steps on each testnet first, then on each mainnet.
 
-1. **Deploy the registry.** Commit `factory-registry.json`. Then verify the source with the command that the task prints.
+1. **Deploy the registry.** Record the address that the task prints. Then verify the source with the command that the task prints.
 
    ```bash
    npx hardhat task:deployFactoryRegistry --network <network>
@@ -61,25 +61,25 @@ Do these steps on each testnet first, then on each mainnet.
 2. **Check the state.** The build must be this build, and the admin must be the Safe.
 
    ```bash
-   npx hardhat task:inspectFactoryRegistry --network <network>
+   npx hardhat task:inspectFactoryRegistry --network <network> --registry <registry>
    ```
 
 3. **Give the registry its TaskManager role.** The TaskManager admin (the Safe) signs this.
 
    ```bash
-   npx hardhat task:grantRegistryRole --network <network>
+   npx hardhat task:grantRegistryRole --network <network> --registry <registry>
    ```
 
 4. **Optional: give an ops key the revoker role.**
 
    ```bash
-   npx hardhat task:setRegistryRevoker --network <network> --account <ops key address>
+   npx hardhat task:setRegistryRevoker --network <network> --registry <registry> --account <ops key address>
    ```
 
 5. **Approve each partner factory.** For a factory that ops already added to the list by hand, use the migration steps below instead.
 
    ```bash
-   npx hardhat task:approveFactory --network <network> --factory <factory> [--limit <n>]
+   npx hardhat task:approveFactory --network <network> --registry <registry> --factory <factory> [--limit <n>]
    ```
 
    If another tree registered the factory's address first, `approveFactory` takes it back only as one Safe batch: set `SAFE_ADMIN_ADDRESS` and leave `SAFE_OWNER_KEY` unset. Without a Safe, run `task:revokeAccess`, then `task:approveFactory`.
@@ -90,7 +90,7 @@ Do these steps on each testnet first, then on each mainnet.
 
 Send the partner:
 
-- the registry address for each chain, from `factory-registry.json`;
+- the registry address for each chain;
 - the `IFactoryRegistry` interface, from the `@fhenixprotocol/cofhe-contracts` package.
 
 Tell the partner:
@@ -113,13 +113,13 @@ Use this when a partner contract holds `ACCESS_LIST_MANAGER_ROLE` on the TaskMan
 3. **Adopt the partner contract as an approved factory.**
 
    ```bash
-   npx hardhat task:adoptIntoRegistry --network <network> --accounts <partner contract> [--limit <n>]
+   npx hardhat task:adoptIntoRegistry --network <network> --registry <registry> --accounts <partner contract> [--limit <n>]
    ```
 
 4. **Adopt its contracts below it.**
 
    ```bash
-   npx hardhat task:adoptIntoRegistry --network <network> --parent <partner contract> --accounts <a,b,...>
+   npx hardhat task:adoptIntoRegistry --network <network> --registry <registry> --parent <partner contract> --accounts <a,b,...>
    ```
 
 5. **The partner upgrades its contract** to call `register` instead of the TaskManager.
@@ -130,7 +130,7 @@ Use this when a partner contract holds `ACCESS_LIST_MANAGER_ROLE` on the TaskMan
 ## Remove access
 
 ```bash
-npx hardhat task:revokeAccess --network <network> --accounts <a,b>
+npx hardhat task:revokeAccess --network <network> [--registry <registry>] --accounts <a,b>
 ```
 
 - The task shows what it removes, and asks to confirm.
@@ -142,7 +142,7 @@ npx hardhat task:revokeAccess --network <network> --accounts <a,b>
 Use this to cut off a factory of any size. `REVOKER_ROLE` signs it, so an ops key can act without the Safe.
 
 ```bash
-npx hardhat task:suspendFactory --network <network> --factory <factory>
+npx hardhat task:suspendFactory --network <network> --registry <registry> --factory <factory>
 ```
 
 1. The task walks the factory's tree and keeps the contracts still on the list. It sends nothing for this.
@@ -157,7 +157,7 @@ A partner cannot make a batch fail: `suspend` skips any address that left the tr
 The registry entries stay, so the factory can be restored. `FACTORY_APPROVER_ROLE` (the Safe) signs it:
 
 ```bash
-npx hardhat task:resumeFactory --network <network> --factory <factory>
+npx hardhat task:resumeFactory --network <network> --registry <registry> --factory <factory>
 ```
 
 It mirrors the suspend. It walks the tree, puts the contracts back on the list in batches of 300 (that size fits any tree shape), and calls `resume` last: `resume` puts the factory back on the list, and only then can the tree register again. With a Safe batch file it writes every batch at once, `resume` last; execute them in order. Run it again to check.
@@ -183,13 +183,13 @@ To free the addresses for reuse instead, unregister them, branch by branch for a
 1. Check the new build against the storage-layout snapshot:
 
    ```bash
-   npx hardhat task:upgradeFactoryRegistry --network <network> --onlyvalidate true
+   npx hardhat task:upgradeFactoryRegistry --network <network> --registry <registry> --onlyvalidate true
    ```
 
 2. Upgrade. The signer deploys the new implementation. The `UPGRADER_ROLE` holder (the Safe) sends the upgrade.
 
    ```bash
-   npx hardhat task:upgradeFactoryRegistry --network <network>
+   npx hardhat task:upgradeFactoryRegistry --network <network> --registry <registry>
    ```
 
 3. With a batch file, run step 2 again only after the Safe executes the batch. An earlier run deploys a second implementation.

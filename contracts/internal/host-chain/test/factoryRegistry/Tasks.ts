@@ -11,7 +11,7 @@ import { pinnedRead } from "../../tasks/factoryRegistry";
 
 const { ethers, upgrades } = hre;
 
-const ENV_KEYS = ["SAFE_ADMIN_ADDRESS", "SAFE_OWNER_KEY", "SAFE_BATCH_OUT", "FACTORY_REGISTRY_FILE"] as const;
+const ENV_KEYS = ["SAFE_ADMIN_ADDRESS", "SAFE_OWNER_KEY", "SAFE_BATCH_OUT"] as const;
 
 async function fixture() {
   const { taskManager } = await deployOnChainFixture();
@@ -49,6 +49,12 @@ function tempFile(name: string): string {
 
 describe("FactoryRegistry tasks", function () {
   const saved: Record<string, string | undefined> = {};
+  let registryAddress: string | undefined;
+
+  /** Runs a task with --registry set to the registry this test deployed, unless the call sets its own. */
+  function run(name: string, args: Record<string, unknown> = {}): Promise<any> {
+    return hre.run(name, registryAddress ? { registry: registryAddress, ...args } : args);
+  }
 
   before(function () {
     for (const key of ENV_KEYS) saved[key] = process.env[key];
@@ -59,7 +65,7 @@ describe("FactoryRegistry tasks", function () {
     process.env.SAFE_ADMIN_ADDRESS = "";
     process.env.SAFE_OWNER_KEY = "";
     process.env.SAFE_BATCH_OUT = "";
-    process.env.FACTORY_REGISTRY_FILE = tempFile("factory-registry.json");
+    registryAddress = undefined;
   });
 
   after(function () {
@@ -70,55 +76,44 @@ describe("FactoryRegistry tasks", function () {
   });
 
   async function deployed(): Promise<any> {
-    await hre.run("task:deployFactoryRegistry", { yes: true });
-    const chainId = String((await ethers.provider.getNetwork()).chainId);
-    const record = JSON.parse(fs.readFileSync(process.env.FACTORY_REGISTRY_FILE!, "utf8"))[chainId];
-    return ethers.getContractAt("FactoryRegistry", record.address);
+    registryAddress = await hre.run("task:deployFactoryRegistry", { yes: true });
+    return ethers.getContractAt("FactoryRegistry", registryAddress!);
   }
 
   async function ready(): Promise<any> {
     const registry = await deployed();
-    await hre.run("task:grantRegistryRole", { yes: true });
+    await run("task:grantRegistryRole", { yes: true });
     return registry;
   }
 
-  it("deploys once, with the TaskManager's admin delay, and records the address", async function () {
+  it("deploys with the TaskManager's admin delay and returns the address", async function () {
     const { tm, owner } = await loadFixture(fixture);
     const registry = await deployed();
     expect(await registry.defaultAdmin()).to.equal(owner.address);
     expect(await registry.defaultAdminDelay()).to.equal(await tm.defaultAdminDelay());
     expect(await registry.taskManager()).to.equal(await tm.getAddress());
-
-    await hre.run("task:deployFactoryRegistry", { yes: true }); // re-run: no second registry
-    const again = await deployed();
-    expect(await again.getAddress()).to.equal(await registry.getAddress());
   });
 
-  it("refuses to deploy a second registry when the recorded address shows no code", async function () {
+  it("refuses a --registry address that has no code", async function () {
     await loadFixture(fixture);
-    const chainId = String((await ethers.provider.getNetwork()).chainId);
-    const empty = ethers.Wallet.createRandom().address; // what a lagging RPC node reports for a fresh deploy
-    fs.writeFileSync(process.env.FACTORY_REGISTRY_FILE!, JSON.stringify({ [chainId]: { address: empty } }));
-
-    await expectRejection(hre.run("task:deployFactoryRegistry", { yes: true }), /has no code/);
-    const record = JSON.parse(fs.readFileSync(process.env.FACTORY_REGISTRY_FILE!, "utf8"))[chainId];
-    expect(record.address).to.equal(empty);
+    const empty = ethers.Wallet.createRandom().address; // a mistyped address, or another chain's registry
+    await expectRejection(run("task:inspectFactoryRegistry", { registry: empty }), /has no code/);
   });
 
   it("grants the TaskManager role once, and refuses while an admin transfer is pending", async function () {
     const { tm, owner, other } = await loadFixture(fixture);
     const registry = await deployed();
     await (await registry.connect(owner).beginDefaultAdminTransfer(other.address)).wait();
-    await expectRejection(hre.run("task:grantRegistryRole", { yes: true }), /pending/);
+    await expectRejection(run("task:grantRegistryRole", { yes: true }), /pending/);
 
     await (await registry.connect(owner).cancelDefaultAdminTransfer()).wait();
     await (await registry.connect(owner).changeDefaultAdminDelay(1)).wait(); // a pending delay change
-    await expectRejection(hre.run("task:grantRegistryRole", { yes: true }), /admin delay/);
+    await expectRejection(run("task:grantRegistryRole", { yes: true }), /admin delay/);
 
     await (await registry.connect(owner).rollbackDefaultAdminDelay()).wait();
-    await hre.run("task:grantRegistryRole", { yes: true });
+    await run("task:grantRegistryRole", { yes: true });
     expect(await tm.hasRole(await tm.ACCESS_LIST_MANAGER_ROLE(), await registry.getAddress())).to.equal(true);
-    await hre.run("task:grantRegistryRole", { yes: true }); // re-run: nothing to do
+    await run("task:grantRegistryRole", { yes: true }); // re-run: nothing to do
   });
 
   it("refuses to grant the role while the signer still holds FACTORY_APPROVER_ROLE", async function () {
@@ -129,65 +124,63 @@ describe("FactoryRegistry tasks", function () {
     const registry = await deployed(); // the Safe is the admin and holds every role
     await (await registry.connect(safe).grantRole(await registry.FACTORY_APPROVER_ROLE(), owner.address)).wait();
 
-    await expectRejection(hre.run("task:grantRegistryRole", { yes: true }), /still holds the registry's FACTORY_APPROVER_ROLE/);
+    await expectRejection(run("task:grantRegistryRole", { yes: true }), /still holds the registry's FACTORY_APPROVER_ROLE/);
     expect(await tm.hasRole(await tm.ACCESS_LIST_MANAGER_ROLE(), await registry.getAddress())).to.equal(false);
   });
 
-  it("refuses to grant the role when the record does not point at the deployed proxy", async function () {
+  it("refuses to grant the role when --registry is not the deployed proxy", async function () {
     const { tm } = await loadFixture(fixture);
     const registry = await deployed();
     // The implementation carries the same build but is not the proxy: a copied slot must not pass.
     const implementation = await upgrades.erc1967.getImplementationAddress(await registry.getAddress());
-    const chainId = String((await ethers.provider.getNetwork()).chainId);
-    fs.writeFileSync(process.env.FACTORY_REGISTRY_FILE!, JSON.stringify({ [chainId]: { address: implementation } }));
 
-    await expectRejection(hre.run("task:grantRegistryRole", { yes: true }), /not the ERC1967 proxy/);
+    await expectRejection(run("task:grantRegistryRole", { registry: implementation, yes: true }), /not the ERC1967 proxy/);
     expect(await tm.hasRole(await tm.ACCESS_LIST_MANAGER_ROLE(), implementation)).to.equal(false);
   });
 
   it("refuses to approve on a registry that does not control the list", async function () {
     const { tm, factory } = await loadFixture(fixture);
     await deployed(); // no TaskManager role yet
-    await expectRejection(hre.run("task:approveFactory", { factory: factory.address }), /does not control/);
+    await expectRejection(run("task:approveFactory", { factory: factory.address }), /does not control/);
     expect(await tm.accessList(factory.address)).to.equal(false);
   });
 
   it("approves a factory once, and refuses an address ops listed by hand", async function () {
     const { tm, owner, factory, other } = await loadFixture(fixture);
     const registry = await ready();
-    await hre.run("task:approveFactory", { factory: factory.address });
+    await run("task:approveFactory", { factory: factory.address });
     expect((await registry.nodeOf(factory.address))[0]).to.equal(await registry.getAddress());
     expect(await tm.accessList(factory.address)).to.equal(true);
-    await hre.run("task:approveFactory", { factory: factory.address }); // re-run: nothing to do
+    await run("task:approveFactory", { factory: factory.address }); // re-run: nothing to do
 
     await (await tm.connect(owner).addToAccessList([other.address])).wait();
-    await expectRejection(hre.run("task:approveFactory", { factory: other.address }), /by hand/);
+    await expectRejection(run("task:approveFactory", { factory: other.address }), /by hand/);
 
     await (await tm.connect(owner).removeFromAccessList([factory.address])).wait(); // ops removed it by hand
-    await expectRejection(hre.run("task:approveFactory", { factory: factory.address }), /not on the TaskManager list/);
+    await expectRejection(run("task:approveFactory", { factory: factory.address }), /not on the TaskManager list/);
   });
 
   it("adopts a hand-listed factory and its contracts, keeping their access", async function () {
     const { tm, owner, factory, worker, other } = await loadFixture(fixture);
     const registry = await ready();
     await (await tm.connect(owner).addToAccessList([factory.address, worker.address])).wait();
-    await expectRejection(hre.run("task:approveFactory", { factory: factory.address }), /task:adoptIntoRegistry/);
+    await expectRejection(run("task:approveFactory", { factory: factory.address }), /task:adoptIntoRegistry/);
 
-    await hre.run("task:adoptIntoRegistry", { accounts: factory.address });
-    await hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address });
+    await run("task:adoptIntoRegistry", { accounts: factory.address });
+    await run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address });
     expect(await registry.nodeOf(factory.address)).to.deep.equal([await registry.getAddress(), 0n]);
     expect(await registry.nodeOf(worker.address)).to.deep.equal([factory.address, 1n]);
     expect(await tm.accessList(worker.address)).to.equal(true);
-    await hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address }); // re-run: nothing to do
+    await run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address }); // re-run: nothing to do
 
-    await expectRejection(hre.run("task:adoptIntoRegistry", { accounts: other.address, parent: factory.address }), /not on the TaskManager list/);
+    await expectRejection(run("task:adoptIntoRegistry", { accounts: other.address, parent: factory.address }), /not on the TaskManager list/);
   });
 
   it("refuses to adopt into a registry that does not control the list", async function () {
     const { tm, owner, factory } = await loadFixture(fixture);
     const registry = await deployed(); // no TaskManager role yet
     await (await tm.connect(owner).addToAccessList([factory.address])).wait();
-    await expectRejection(hre.run("task:adoptIntoRegistry", { accounts: factory.address }), /does not control/);
+    await expectRejection(run("task:adoptIntoRegistry", { accounts: factory.address }), /does not control/);
     expect((await registry.nodeOf(factory.address))[0]).to.equal(ethers.ZeroAddress);
   });
 
@@ -195,11 +188,11 @@ describe("FactoryRegistry tasks", function () {
     const { tm, owner, factory, worker } = await loadFixture(fixture);
     await ready();
     await (await tm.connect(owner).addToAccessList([factory.address, worker.address])).wait();
-    await hre.run("task:adoptIntoRegistry", { accounts: factory.address });
-    await hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address });
+    await run("task:adoptIntoRegistry", { accounts: factory.address });
+    await run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address });
     await (await tm.connect(owner).removeFromAccessList([worker.address])).wait();
 
-    const logs = await logsOf(() => hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address }));
+    const logs = await logsOf(() => run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address }));
     expect(logs).to.match(/adopted but no longer on the TaskManager list/);
   });
 
@@ -210,16 +203,16 @@ describe("FactoryRegistry tasks", function () {
     process.env.SAFE_ADMIN_ADDRESS = safe.address;
     const registry = await ready(); // the Safe holds the registry roles
     process.env.SAFE_OWNER_KEY = safe.privateKey;
-    await hre.run("task:approveFactory", { factory: factory.address });
+    await run("task:approveFactory", { factory: factory.address });
     await (await registry.connect(factory).register([other.address])).wait(); // squats `other`
 
     // With SAFE_OWNER_KEY the two calls would be two transactions: refused.
-    await expectRejection(hre.run("task:approveFactory", { factory: other.address }), /atomic only as one Safe batch/);
+    await expectRejection(run("task:approveFactory", { factory: other.address }), /atomic only as one Safe batch/);
 
     // Without it, both calls go into one batch.
     process.env.SAFE_OWNER_KEY = "";
     const out = tempFile("batch.json");
-    await hre.run("task:approveFactory", { factory: other.address, out });
+    await run("task:approveFactory", { factory: other.address, out });
     const batch = JSON.parse(fs.readFileSync(out, "utf8"));
     expect(batch.transactions.map((t: any) => t.data)).to.deep.equal([
       registry.interface.encodeFunctionData("unregister", [other.address]),
@@ -230,31 +223,31 @@ describe("FactoryRegistry tasks", function () {
   it("revokes a tree node with its subtree and a hand-listed account in one run", async function () {
     const { tm, owner, factory, worker, other } = await loadFixture(fixture);
     const registry = await ready();
-    await hre.run("task:approveFactory", { factory: factory.address });
+    await run("task:approveFactory", { factory: factory.address });
     await (await registry.connect(factory).register([worker.address])).wait();
     await (await tm.connect(owner).addToAccessList([other.address])).wait();
     const none = ethers.Wallet.createRandom().address;
 
     // worker sits below factory: it goes with it, and a second unregister would revert the batch.
     const logs = await logsOf(() =>
-      hre.run("task:revokeAccess", { accounts: [worker.address, factory.address, other.address, none].join(","), yes: true }),
+      run("task:revokeAccess", { accounts: [worker.address, factory.address, other.address, none].join(","), yes: true }),
     );
     expect(logs).to.match(/removed with an account above it/);
     expect(logs).to.match(/no access to revoke/);
     for (const a of [factory.address, worker.address, other.address]) expect(await tm.accessList(a)).to.equal(false);
     expect((await registry.nodeOf(factory.address))[0]).to.equal(ethers.ZeroAddress);
 
-    await hre.run("task:revokeAccess", { accounts: other.address, yes: true }); // re-run: nothing to do
+    await run("task:revokeAccess", { accounts: other.address, yes: true }); // re-run: nothing to do
   });
 
   it("removes a tracked account by hand when the registry no longer controls the list", async function () {
     const { tm, owner, factory, worker } = await loadFixture(fixture);
     const registry = await ready();
-    await hre.run("task:approveFactory", { factory: factory.address });
+    await run("task:approveFactory", { factory: factory.address });
     await (await registry.connect(factory).register([worker.address])).wait();
     await (await tm.connect(owner).revokeRole(await tm.ACCESS_LIST_MANAGER_ROLE(), await registry.getAddress())).wait();
 
-    const logs = await logsOf(() => hre.run("task:revokeAccess", { accounts: worker.address, yes: true }));
+    const logs = await logsOf(() => run("task:revokeAccess", { accounts: worker.address, yes: true }));
     expect(logs).to.match(/does not control this TaskManager list/);
     expect(await tm.accessList(worker.address)).to.equal(false);
   });
@@ -266,7 +259,7 @@ describe("FactoryRegistry tasks", function () {
     process.env.SAFE_ADMIN_ADDRESS = safe.address;
     const registry = await ready(); // the Safe holds the registry roles
     process.env.SAFE_OWNER_KEY = safe.privateKey;
-    await hre.run("task:approveFactory", { factory: factory.address });
+    await run("task:approveFactory", { factory: factory.address });
     await (await registry.connect(factory).register([worker.address])).wait();
     const listRole = await tm.ACCESS_LIST_MANAGER_ROLE();
     await (await tm.connect(owner).addToAccessList([other.address])).wait();
@@ -275,7 +268,7 @@ describe("FactoryRegistry tasks", function () {
 
     process.env.SAFE_OWNER_KEY = "";
     const out = tempFile("batch.json");
-    await hre.run("task:revokeAccess", { accounts: `${factory.address},${other.address}`, yes: true, out });
+    await run("task:revokeAccess", { accounts: `${factory.address},${other.address}`, yes: true, out });
     const batch = JSON.parse(fs.readFileSync(out, "utf8"));
     expect(batch.transactions.map((t: any) => t.data)).to.deep.equal([
       registry.interface.encodeFunctionData("unregister", [factory.address]),
@@ -289,7 +282,7 @@ describe("FactoryRegistry tasks", function () {
     await ready();
     await (await tm.connect(owner).addToAccessList([other.address])).wait();
     await (await tm.connect(owner).disableAccessList()).wait();
-    const logs = await logsOf(() => hre.run("task:revokeAccess", { accounts: other.address, yes: true }));
+    const logs = await logsOf(() => run("task:revokeAccess", { accounts: other.address, yes: true }));
     expect(logs).to.match(/revoking blocks nothing now.*task:addToDenyList/);
   });
 
@@ -297,9 +290,9 @@ describe("FactoryRegistry tasks", function () {
     const { other } = await loadFixture(fixture);
     const registry = await deployed();
     const role = await registry.REVOKER_ROLE();
-    await hre.run("task:setRegistryRevoker", { account: other.address });
+    await run("task:setRegistryRevoker", { account: other.address });
     expect(await registry.hasRole(role, other.address)).to.equal(true);
-    await hre.run("task:setRegistryRevoker", { account: other.address, revoke: true });
+    await run("task:setRegistryRevoker", { account: other.address, revoke: true });
     expect(await registry.hasRole(role, other.address)).to.equal(false);
   });
 
@@ -309,16 +302,16 @@ describe("FactoryRegistry tasks", function () {
     await (await owner.sendTransaction({ to: safe.address, value: ethers.parseEther("1") })).wait();
     process.env.SAFE_ADMIN_ADDRESS = safe.address;
     const registry = await deployed(); // the Safe is the admin and holds every role
-    await hre.run("task:grantRegistryRole", { yes: true }); // the signer still holds the TaskManager admin role
+    await run("task:grantRegistryRole", { yes: true }); // the signer still holds the TaskManager admin role
 
     const out = tempFile("batch.json");
-    await hre.run("task:approveFactory", { factory: factory.address, out });
+    await run("task:approveFactory", { factory: factory.address, out });
     const batch = JSON.parse(fs.readFileSync(out, "utf8"));
     expect(batch.transactions[0].data).to.equal(registry.interface.encodeFunctionData("approveFactory", [factory.address, 0]));
     expect(await tm.accessList(factory.address)).to.equal(false);
 
     process.env.SAFE_OWNER_KEY = safe.privateKey;
-    await hre.run("task:approveFactory", { factory: factory.address });
+    await run("task:approveFactory", { factory: factory.address });
     expect(await tm.accessList(factory.address)).to.equal(true);
   });
 
@@ -330,22 +323,22 @@ describe("FactoryRegistry tasks", function () {
     const address = await registry.getAddress();
     await upgrades.upgradeProxy(address, await ethers.getContractFactory("FactoryRegistryV2Mock"), { kind: "uups" });
 
-    await hre.run("task:upgradeFactoryRegistry", { onlyvalidate: true });
+    await run("task:upgradeFactoryRegistry", { onlyvalidate: true });
     expect(await runsCurrentBuild(hre, address, "contracts/FactoryRegistry.sol", "FactoryRegistry")).to.equal(false);
-    await hre.run("task:upgradeFactoryRegistry", { yes: true });
+    await run("task:upgradeFactoryRegistry", { yes: true });
     expect(await runsCurrentBuild(hre, address, "contracts/FactoryRegistry.sol", "FactoryRegistry")).to.equal(true);
     expect(await registry.nodeOf(worker.address)).to.deep.equal([factory.address, 1n]);
     expect(await registry.hasRole(await registry.UPGRADER_ROLE(), owner.address)).to.equal(true);
 
-    await hre.run("task:upgradeFactoryRegistry", { yes: true }); // re-run: nothing to do
-    await hre.run("task:inspectFactoryRegistry", {});
+    await run("task:upgradeFactoryRegistry", { yes: true }); // re-run: nothing to do
+    await run("task:inspectFactoryRegistry", {});
   });
 
   /** An approved factory with 3 direct children, one of which has 2 of its own: 6 contracts below the factory. */
   async function suspendableTree() {
     const f = await loadFixture(fixture);
     const registry = await ready();
-    await hre.run("task:approveFactory", { factory: f.factory.address });
+    await run("task:approveFactory", { factory: f.factory.address });
     const direct = [f.worker.address, ethers.Wallet.createRandom().address, ethers.Wallet.createRandom().address];
     await (await registry.connect(f.factory).register(direct)).wait();
     const deeper = [ethers.Wallet.createRandom().address, ethers.Wallet.createRandom().address];
@@ -355,7 +348,7 @@ describe("FactoryRegistry tasks", function () {
 
   it("suspends a tree in batches: the first closes registration, and a re-run sends nothing", async function () {
     const { tm, registry, factory, worker, all } = await suspendableTree();
-    await hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true });
+    await run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true });
 
     expect(await registry.isSuspended(factory.address)).to.equal(true);
     for (const a of all) expect(await tm.accessList(a)).to.equal(false);
@@ -367,9 +360,9 @@ describe("FactoryRegistry tasks", function () {
       "CallerNotOnAccessList",
     );
 
-    const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, yes: true }));
+    const logs = await logsOf(() => run("task:suspendFactory", { factory: factory.address, yes: true }));
     expect(logs).to.match(/0 contracts on the list - nothing to do/);
-    await expectRejection(hre.run("task:suspendFactory", { factory: factory.address, batch: 0, yes: true }), /--batch must be/);
+    await expectRejection(run("task:suspendFactory", { factory: factory.address, batch: 0, yes: true }), /--batch must be/);
   });
 
   it("with a Safe, writes batch 1 alone, then every remaining batch in one run once batch 1 has executed", async function () {
@@ -380,7 +373,7 @@ describe("FactoryRegistry tasks", function () {
     process.env.SAFE_ADMIN_ADDRESS = safe;
     const out = tempFile("suspend");
 
-    const logs = await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    const logs = await logsOf(() => run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
     expect(logs).to.match(/Execute batch 1 first/);
     const first = JSON.parse(fs.readFileSync(`${out}-1.json`, "utf8")).transactions;
     expect(first).to.have.length(1);
@@ -396,7 +389,7 @@ describe("FactoryRegistry tasks", function () {
     expect(await registry.isSuspended(factory.address)).to.equal(true);
 
     // The 5 contracts left, in batches of 3: both files in one run.
-    await logsOf(() => hre.run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    await logsOf(() => run("task:suspendFactory", { factory: factory.address, batch: 3, yes: true, out }));
     expect(JSON.parse(fs.readFileSync(`${out}-2.json`, "utf8")).transactions).to.have.length(1);
     expect(fs.existsSync(`${out}-3.json`)).to.equal(true);
     expect(fs.existsSync(`${out}-4.json`)).to.equal(false);
@@ -404,30 +397,30 @@ describe("FactoryRegistry tasks", function () {
 
   it("restores a suspended tree in batches, the factory last, so the whole tree can register again", async function () {
     const { tm, registry, factory, worker, all } = await suspendableTree();
-    await hre.run("task:suspendFactory", { factory: factory.address, yes: true });
+    await run("task:suspendFactory", { factory: factory.address, yes: true });
     for (const a of all) expect(await tm.accessList(a)).to.equal(false);
 
-    await hre.run("task:resumeFactory", { factory: factory.address, batch: 2, yes: true });
+    await run("task:resumeFactory", { factory: factory.address, batch: 2, yes: true });
     expect(await registry.isSuspended(factory.address)).to.equal(false);
     for (const a of all) expect(await tm.accessList(a)).to.equal(true);
     await (await registry.connect(factory).register([ethers.Wallet.createRandom().address])).wait();
     await (await registry.connect(worker).register([ethers.Wallet.createRandom().address])).wait();
 
-    const logs = await logsOf(() => hre.run("task:resumeFactory", { factory: factory.address, yes: true }));
+    const logs = await logsOf(() => run("task:resumeFactory", { factory: factory.address, yes: true }));
     expect(logs).to.match(/every contract on the list - nothing to do/);
-    await expectRejection(hre.run("task:resumeFactory", { factory: worker.address, yes: true }), /not an approved factory/); // a mistyped address
+    await expectRejection(run("task:resumeFactory", { factory: worker.address, yes: true }), /not an approved factory/); // a mistyped address
   });
 
   it("with a Safe, writes every restore batch at once, resume last", async function () {
     const { registry, owner, factory } = await suspendableTree();
-    await hre.run("task:suspendFactory", { factory: factory.address, yes: true });
+    await run("task:suspendFactory", { factory: factory.address, yes: true });
     const safe = ethers.Wallet.createRandom().address;
     await (await registry.connect(owner).grantRole(await registry.FACTORY_APPROVER_ROLE(), safe)).wait();
     await (await registry.connect(owner).renounceRole(await registry.FACTORY_APPROVER_ROLE(), owner.address)).wait();
     process.env.SAFE_ADMIN_ADDRESS = safe;
     const out = tempFile("resume");
 
-    const logs = await logsOf(() => hre.run("task:resumeFactory", { factory: factory.address, batch: 3, yes: true, out }));
+    const logs = await logsOf(() => run("task:resumeFactory", { factory: factory.address, batch: 3, yes: true, out }));
     expect(logs).to.match(/Execute the batches in order/);
     // 5 contracts below the factory in batches of 3, then resume: 3 files.
     expect(fs.existsSync(`${out}-1.json`) && fs.existsSync(`${out}-2.json`)).to.equal(true);
@@ -440,20 +433,20 @@ describe("FactoryRegistry tasks", function () {
   it("sets a factory's tree limit at approval, at adoption, and later", async function () {
     const { tm, owner, factory, other, worker } = await loadFixture(fixture);
     const registry = await ready();
-    await expectRejection(hre.run("task:approveFactory", { factory: factory.address, limit: 65_536 }), /--limit must be 0/);
-    await hre.run("task:approveFactory", { factory: factory.address, limit: 65_535 });
+    await expectRejection(run("task:approveFactory", { factory: factory.address, limit: 65_536 }), /--limit must be 0/);
+    await run("task:approveFactory", { factory: factory.address, limit: 65_535 });
     expect(await registry.treeLimitOf(factory.address)).to.equal(65_535n);
 
     await (await tm.connect(owner).addToAccessList([other.address, worker.address])).wait();
-    await expectRejection(hre.run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address, limit: 10 }), /factories only/);
-    await hre.run("task:adoptIntoRegistry", { accounts: other.address, limit: 10 });
+    await expectRejection(run("task:adoptIntoRegistry", { accounts: worker.address, parent: factory.address, limit: 10 }), /factories only/);
+    await run("task:adoptIntoRegistry", { accounts: other.address, limit: 10 });
     expect(await registry.treeLimitOf(other.address)).to.equal(10n);
 
-    await hre.run("task:setTreeLimit", { factory: other.address, limit: 0 });
+    await run("task:setTreeLimit", { factory: other.address, limit: 0 });
     expect(await registry.treeLimitOf(other.address)).to.equal(500n);
-    const logs = await logsOf(() => hre.run("task:setTreeLimit", { factory: other.address, limit: 500 }));
+    const logs = await logsOf(() => run("task:setTreeLimit", { factory: other.address, limit: 500 }));
     expect(logs).to.match(/limit already 500 - nothing to do/);
-    await expectRejection(hre.run("task:setTreeLimit", { factory: worker.address, limit: 5 }), /not an approved factory/);
+    await expectRejection(run("task:setTreeLimit", { factory: worker.address, limit: 5 }), /not an approved factory/);
   });
 
   it("retries a pinned read that reaches a node without the block", async function () {

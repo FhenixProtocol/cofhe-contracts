@@ -1,6 +1,5 @@
 import { config as dotenvConfig } from "dotenv";
-import fs from "fs";
-import { join, resolve } from "path";
+import { resolve } from "path";
 import { task, types } from "hardhat/config";
 import type { HardhatRuntimeEnvironment, TaskArguments } from "hardhat/types";
 import chalk from "chalk";
@@ -25,37 +24,8 @@ const PROXY_DEPLOYED_BYTECODE: string = require(
 // Ethereum's per-transaction cap (EIP-7825), less a 10% margin for the Safe's execTransaction and MultiSend.
 const TX_GAS_CAP = (16_777_216n * 9n) / 10n;
 
-interface RegistryRecord {
-  address: string;
-}
-
-// ---------------------------------------------------------------------------------------------
-// The per-chain address record. It is committed, so every operator finds the same registry, and
-// the deploy task refuses to deploy a second one.
-// ---------------------------------------------------------------------------------------------
-
-function recordFile(hre: HardhatRuntimeEnvironment): string {
-  return process.env.FACTORY_REGISTRY_FILE?.trim() || join(hre.config.paths.root, "factory-registry.json");
-}
-
-async function chainKey(hre: HardhatRuntimeEnvironment): Promise<string> {
-  return String((await hre.ethers.provider.getNetwork()).chainId);
-}
-
-function readRecords(hre: HardhatRuntimeEnvironment): Record<string, RegistryRecord> {
-  const file = recordFile(hre);
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-}
-
-async function readRecord(hre: HardhatRuntimeEnvironment): Promise<RegistryRecord | null> {
-  return readRecords(hre)[await chainKey(hre)] ?? null;
-}
-
-async function writeRecord(hre: HardhatRuntimeEnvironment, record: RegistryRecord): Promise<void> {
-  const records = readRecords(hre);
-  records[await chainKey(hre)] = record;
-  fs.writeFileSync(recordFile(hre), JSON.stringify(records, null, 2) + "\n");
-}
+// Every task but the deploy takes the registry's address. Deployed addresses are kept outside the repo.
+const REGISTRY_PARAM = "The FactoryRegistry proxy address on this chain";
 
 /**
  * Whether `check` holds, polled for up to 30 s. A public RPC balances calls across nodes, so a read
@@ -70,35 +40,19 @@ async function settled(hre: HardhatRuntimeEnvironment, check: () => Promise<bool
   return true;
 }
 
-/** The registry the record names on this chain; null when there is no record. */
-async function recordedRegistry(hre: HardhatRuntimeEnvironment): Promise<{ registry: any; address: string } | null> {
-  const record = await readRecord(hre);
-  if (!record) return null;
-  // Never read "no code" as "no registry": on a lagging node the deploy task would deploy a second one.
-  if (!(await settled(hre, async () => (await hre.ethers.provider.getCode(record.address)) !== "0x"))) {
-    throw new Error(
-      `${recordFile(hre)} records ${record.address} for chain ${await chainKey(hre)}, but it has no code. ` +
-        `If the chain was reset, delete that entry, then run task:deployFactoryRegistry.`,
-    );
+/** The registry at `raw` on this chain; throws when the address has no code. */
+async function requireRegistry(hre: HardhatRuntimeEnvironment, raw: string): Promise<{ registry: any; address: string }> {
+  const address = hre.ethers.getAddress(raw);
+  // Polled: right after the deploy a lagging RPC node can still report no code.
+  if (!(await settled(hre, async () => (await hre.ethers.provider.getCode(address)) !== "0x"))) {
+    throw new Error(`--registry ${address} has no code on ${hre.network.name}. Use the FactoryRegistry address of this chain.`);
   }
-  return { registry: await hre.ethers.getContractAt(REGISTRY_NAME, record.address), address: record.address };
+  return { registry: await hre.ethers.getContractAt(REGISTRY_NAME, address), address };
 }
 
 /** Whether the registry controls this TaskManager's list: it writes to it and holds its role. */
 async function controlsList(registry: any, address: string, tm: any, tmAddress: string): Promise<boolean> {
   return (await registry.taskManager()) === tmAddress && (await tm.hasRole(await tm.ACCESS_LIST_MANAGER_ROLE(), address));
-}
-
-/** The deployed registry on this chain; throws when there is none. */
-async function requireRegistry(hre: HardhatRuntimeEnvironment): Promise<{ registry: any; address: string }> {
-  const recorded = await recordedRegistry(hre);
-  if (!recorded) {
-    throw new Error(
-      `No FactoryRegistry recorded for chain ${await chainKey(hre)} in ${recordFile(hre)}. ` +
-        `Run task:deployFactoryRegistry first.`,
-    );
-  }
-  return recorded;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -191,17 +145,10 @@ async function send(
 // Tasks
 // ---------------------------------------------------------------------------------------------
 
-task("task:deployFactoryRegistry", "Deploy the FactoryRegistry proxy on this chain, once")
+task("task:deployFactoryRegistry", "Deploy a FactoryRegistry proxy on this chain")
   .addFlag("yes", "Skip the confirmation prompt")
   .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers, upgrades } = hre;
-    const existing = await recordedRegistry(hre);
-    if (existing) {
-      console.log(chalk.green(`FactoryRegistry already deployed at ${existing.address} - nothing to do.`));
-      console.log(chalk.dim("Run task:inspectFactoryRegistry to see its state."));
-      return;
-    }
-
     const [signer] = await ethers.getSigners();
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
@@ -221,27 +168,28 @@ task("task:deployFactoryRegistry", "Deploy the FactoryRegistry proxy on this cha
     const proxy: any = await upgrades.deployProxy(Factory, [admin, delay], { kind: "uups", initializer: "initialize" });
     await proxy.waitForDeployment();
     const address = await proxy.getAddress();
-    await writeRecord(hre, { address });
 
     console.log(chalk.green(`FactoryRegistry deployed at ${address}, admin ${admin}`));
-    console.log(chalk.dim(`Recorded in ${recordFile(hre)} - commit it.`));
+    console.log(chalk.dim("Record the address with the other deployed contracts of this chain."));
     console.log(chalk.dim(`Verify the source: npx hardhat verify --network ${hre.network.name} ${address}`));
-    console.log(chalk.dim("Next: task:grantRegistryRole"));
+    console.log(chalk.dim(`Next: task:grantRegistryRole --network ${hre.network.name} --registry ${address}`));
+    return address;
   });
 
 task("task:grantRegistryRole", "Grant the TaskManager's ACCESS_LIST_MANAGER_ROLE to the FactoryRegistry")
+  .addParam("registry", REGISTRY_PARAM)
   .addFlag("yes", "Skip the confirmation prompt")
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
   .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers } = hre;
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
 
     // The role lets the holder open or close the whole list, so check who controls the registry first.
-    // Any contract can copy the implementation slot, so the recorded address must be the proxy itself.
+    // Any contract can copy the implementation slot, so the given address must be the proxy itself.
     if (!(await settled(hre, async () => (await ethers.provider.getCode(address)) === PROXY_DEPLOYED_BYTECODE))) {
-      throw new Error(`${address} is not the ERC1967 proxy that task:deployFactoryRegistry deploys. Check ${recordFile(hre)}.`);
+      throw new Error(`${address} is not the ERC1967 proxy that task:deployFactoryRegistry deploys. Check --registry.`);
     }
     if (!(await settled(hre, () => runsCurrentBuild(hre, address, REGISTRY_SOURCE, REGISTRY_NAME)))) {
       throw new Error(
@@ -322,6 +270,7 @@ function treeLimit(raw: number): number {
 }
 
 task("task:approveFactory", "Approve a factory as the root of a new tree in the FactoryRegistry")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("factory", "The factory address")
   .addOptionalParam("limit", LIMIT_HELP, 0, types.int)
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
@@ -330,7 +279,7 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
     const factory = ethers.getAddress(taskArguments.factory);
     const limit = treeLimit(taskArguments.limit);
     if (factory === ethers.ZeroAddress) throw new Error("refusing to approve address(0).");
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
     if (!(await controlsList(registry, address, tm, tmAddress))) {
@@ -356,7 +305,7 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
     if (parent === ethers.ZeroAddress && (await tm.accessList(factory))) {
       throw new Error(
         `${factory} is on the TaskManager list by hand. To keep its access, adopt it: ` +
-          `task:adoptIntoRegistry --accounts ${factory}.`,
+          `task:adoptIntoRegistry --registry ${address} --accounts ${factory}.`,
       );
     }
 
@@ -407,6 +356,7 @@ task("task:approveFactory", "Approve a factory as the root of a new tree in the 
   });
 
 task("task:adoptIntoRegistry", "Move addresses already on the TaskManager list into a FactoryRegistry tree")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("accounts", "Comma-separated addresses, all already on the TaskManager list")
   .addOptionalParam("parent", "The registered parent; omit to adopt the accounts as approved factories")
   .addOptionalParam("limit", `${LIMIT_HELP}. Only without --parent`, 0, types.int)
@@ -416,7 +366,7 @@ task("task:adoptIntoRegistry", "Move addresses already on the TaskManager list i
     const limit = treeLimit(taskArguments.limit);
     // Contracts adopted below a parent count toward their factory's limit; they have none of their own.
     if (taskArguments.parent && limit !== 0) throw new Error("--limit applies to factories only: omit --parent, or omit --limit.");
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
     // Adopted nodes must stay removable: on a registry that does not control the list, unregister reverts.
@@ -485,6 +435,7 @@ task("task:adoptIntoRegistry", "Move addresses already on the TaskManager list i
   });
 
 task("task:revokeAccess", "Take CoFHE access away from accounts, through the FactoryRegistry or the TaskManager list")
+  .addOptionalParam("registry", `${REGISTRY_PARAM}; without it, accounts come off the TaskManager list by hand`)
   .addParam("accounts", "Comma-separated addresses")
   .addFlag("yes", "Skip the confirmation prompt")
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
@@ -498,7 +449,7 @@ task("task:revokeAccess", "Take CoFHE access away from accounts, through the Fac
       // While the list is disabled the TaskManager checks only the deny list, so a revoke blocks nothing yet.
       console.log(chalk.yellow("The access list is disabled - revoking blocks nothing now. To block now, use task:addToDenyList."));
     }
-    const recorded = await recordedRegistry(hre);
+    const recorded = taskArguments.registry ? await requireRegistry(hre, taskArguments.registry) : null;
     const live = recorded && (await controlsList(recorded.registry, recorded.address, tm, tmAddress)) ? recorded : null;
     const inTree = async (a: string) => (await recorded!.registry.nodeOf(a))[0] !== ethers.ZeroAddress;
 
@@ -702,6 +653,7 @@ async function sendEach(
 }
 
 task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering and take its contracts off the list in batches")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("factory", "The approved factory")
   // 500 fits any tree shape: the worst contract (depth 8, cold ancestors) costs ~27.5k gas, see test/foundry.
   .addOptionalParam("batch", "Contracts per transaction", 500, types.int)
@@ -711,7 +663,7 @@ task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering
     const { ethers } = hre;
     const factory = ethers.getAddress(taskArguments.factory);
     const batch = batchSize(taskArguments.batch);
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     if ((await registry.nodeOf(factory))[0] !== address) throw new Error(`${factory} is not an approved factory in ${address}.`);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
@@ -771,6 +723,7 @@ task("task:suspendFactory", "Cut off a factory's whole tree: stop it registering
   });
 
 task("task:setTreeLimit", "Change how many contracts an approved factory's tree can hold")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("factory", "The approved factory")
   .addParam("limit", LIMIT_HELP, undefined, types.int)
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
@@ -778,7 +731,7 @@ task("task:setTreeLimit", "Change how many contracts an approved factory's tree 
     const { ethers } = hre;
     const factory = ethers.getAddress(taskArguments.factory);
     const limit = treeLimit(taskArguments.limit);
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const effective = limit ? BigInt(limit) : ((await registry.DEFAULT_TREE_LIMIT()) as bigint);
     if ((await registry.nodeOf(factory))[0] !== address) throw new Error(`${factory} is not an approved factory in ${address}.`);
     if ((await registry.treeLimitOf(factory)) === effective) {
@@ -803,6 +756,7 @@ task("task:setTreeLimit", "Change how many contracts an approved factory's tree 
   });
 
 task("task:resumeFactory", "Restore a suspended factory: put its contracts back on the list in batches, then let it register again")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("factory", "The suspended factory")
   // 300 fits any tree shape: the worst contract (depth 8, cold ancestors) costs ~44.5k gas to re-list, see test/foundry.
   .addOptionalParam("batch", "Contracts per transaction", 300, types.int)
@@ -812,7 +766,7 @@ task("task:resumeFactory", "Restore a suspended factory: put its contracts back 
     const { ethers } = hre;
     const factory = ethers.getAddress(taskArguments.factory);
     const batch = batchSize(taskArguments.batch);
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     if ((await registry.nodeOf(factory))[0] !== address) throw new Error(`${factory} is not an approved factory in ${address}.`);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
@@ -864,6 +818,7 @@ task("task:resumeFactory", "Restore a suspended factory: put its contracts back 
   });
 
 task("task:setRegistryRevoker", "Grant or revoke the FactoryRegistry's REVOKER_ROLE, e.g. for an ops key")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("account", "The account")
   .addParam("revoke", "Revoke instead of grant", false, types.boolean)
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
@@ -871,7 +826,7 @@ task("task:setRegistryRevoker", "Grant or revoke the FactoryRegistry's REVOKER_R
     const { ethers } = hre;
     const account = ethers.getAddress(taskArguments.account);
     const revoke: boolean = taskArguments.revoke;
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const role = await registry.REVOKER_ROLE();
     if ((await registry.hasRole(role, account)) !== revoke) {
       console.log(chalk.green(`${account}: REVOKER_ROLE already ${revoke ? "revoked" : "held"} - nothing to do.`));
@@ -899,12 +854,13 @@ task("task:setRegistryRevoker", "Grant or revoke the FactoryRegistry's REVOKER_R
   });
 
 task("task:upgradeFactoryRegistry", "Upgrade the FactoryRegistry proxy in place to this build")
+  .addParam("registry", REGISTRY_PARAM)
   .addParam("onlyvalidate", "Only validate the storage layout", false, types.boolean)
   .addOptionalParam("out", "Path for the Safe batch file, when one is written")
   .addFlag("yes", "Skip the confirmation prompt")
   .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers } = hre;
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const oldImplementation = await implementationOf(ethers, address);
     if (await runsCurrentBuild(hre, address, REGISTRY_SOURCE, REGISTRY_NAME)) {
       console.log(chalk.green(`FactoryRegistry ${address} already runs this build - nothing to do.`));
@@ -958,10 +914,11 @@ task("task:upgradeFactoryRegistry", "Upgrade the FactoryRegistry proxy in place 
     console.log(chalk.green(`Upgraded: implementation ${oldImplementation} -> ${newImplementation}`));
   });
 
-task("task:inspectFactoryRegistry", "Print the FactoryRegistry's state on this chain (read only)").setAction(
-  async function (_taskArguments: TaskArguments, hre) {
+task("task:inspectFactoryRegistry", "Print the FactoryRegistry's state on this chain (read only)")
+  .addParam("registry", REGISTRY_PARAM)
+  .setAction(async function (taskArguments: TaskArguments, hre) {
     const { ethers } = hre;
-    const { registry, address } = await requireRegistry(hre);
+    const { registry, address } = await requireRegistry(hre, taskArguments.registry);
     const tmAddress = await resolveTaskManager(hre);
     const tm: any = await ethers.getContractAt("TaskManager", tmAddress);
     const [pendingAdmin, schedule] = await registry.pendingDefaultAdmin();
@@ -981,5 +938,4 @@ task("task:inspectFactoryRegistry", "Print the FactoryRegistry's state on this c
         console.log(`  Safe holds ${name.padEnd(22)} ${await registry.hasRole(await registry[name](), ethers.getAddress(safe))}`);
       }
     }
-  },
-);
+  });
