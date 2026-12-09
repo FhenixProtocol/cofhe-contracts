@@ -16,7 +16,13 @@
 		"IFactoryRegistry.sol",
 		"internal/host-chain/contracts/ACPShareRegistry.sol",
 		"internal/host-chain/contracts/ACPTimestampRevoker.sol",
-		"internal/host-chain/contracts/Permissioned.sol"
+		"internal/host-chain/contracts/Permissioned.sol",
+		"internal/host-chain/contracts/TaskManager.sol",
+		"internal/host-chain/contracts/TaskManagerLib.sol",
+		"internal/host-chain/contracts/TaskManagerTypes.sol",
+		"internal/host-chain/contracts/ACL.sol",
+		"internal/host-chain/contracts/PlaintextsStorage.sol",
+		"internal/host-chain/contracts/LegacyOwnable.sol"
 	],
 	"scripts": {
 		"postinstall": "node -e \"console.log('\\x1b[31m%s\\x1b[0m', 'Breaking change in v0.4.0: TASK_MANAGER_ADDRESS was replaced by COFHE_ADDRESS_BOOK + TASK_MANAGER_ID; FHE.sol now resolves the TaskManager through the CoFHEAddressBook. Regenerate ABIs and bindings. Migration guide: https://github.com/FhenixProtocol/cofhe-contracts/blob/master/CHANGELOG.md')\""

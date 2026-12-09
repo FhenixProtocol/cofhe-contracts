@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+- **The npm package ships the TaskManager, ACL and PlaintextsStorage sources** — `TaskManager.sol`, `TaskManagerLib.sol`, `TaskManagerTypes.sol`, `ACL.sol`, `PlaintextsStorage.sol` and `LegacyOwnable.sol`, under `internal/host-chain/contracts/`, so the SDK mocks can inherit the real contracts instead of re-implementing them.
+
 ### Changed
+- **TaskManager's functions are `public virtual`** (they were `external` or `public`), so a contract that inherits it can override an entry point and call `super`. `TaskManagerLib.createTask` now compiles without `viaIR`. The ABI, storage layout and compiled bytecode of TaskManager and TaskManagerLib do not change, so nothing is redeployed or upgraded.
 - **FactoryRegistry tasks take the registry address as `--registry`.** `factory-registry.json` is gone: deployed addresses are kept with the other contracts of each chain, outside the repo. `task:deployFactoryRegistry` prints the new address and no longer refuses a second deploy. `task:revokeAccess` takes `--registry` as optional; without it, it removes each account from the TaskManager list by hand. An address with no code stops the task.
 
 ## v1.0.4 - 2026-12-08
