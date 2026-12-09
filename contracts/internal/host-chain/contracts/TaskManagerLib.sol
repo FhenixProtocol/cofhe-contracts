@@ -301,9 +301,14 @@ library TaskManagerLib {
         }
 
         string memory functionName = Utils.functionIdToString(funcId);
-        uint256 inputsLength = encryptedHashes.length + extraInputs.length;
-        if (inputsLength > 3) {
-            revert E.TooManyInputs( functionName, inputsLength, 3 );
+        // Scoped, and the security zone below passed inline, to keep this function within the
+        // stack limit of the legacy pipeline: projects that inherit TaskManager in a test double
+        // compile it with their own settings, often without `viaIR`. The `viaIR` build is unchanged.
+        {
+            uint256 inputsLength = encryptedHashes.length + extraInputs.length;
+            if (inputsLength > 3) {
+                revert E.TooManyInputs( functionName, inputsLength, 3 );
+            }
         }
 
         validateEncryptedInputs(encryptedHashes, funcId, functionName, acl, securityZoneMin, securityZoneMax);
@@ -312,8 +317,7 @@ library TaskManagerLib {
 
         uint256[] memory inputs = TMCommon.combineInputs(encryptedHashes, extraInputs);
 
-        int32 securityZone = getSecurityZone(funcId, encryptedHashes, extraInputs);
-        uint256 ctHash = TMCommon.calcPlaceholderKey(returnType, securityZone, inputs, funcId);
+        uint256 ctHash = TMCommon.calcPlaceholderKey(returnType, getSecurityZone(funcId, encryptedHashes, extraInputs), inputs, funcId);
 
         acl.allowTransient(ctHash, msg.sender, address(this));
         sendEventCreated(ctHash, functionName, inputs, isEnabled);

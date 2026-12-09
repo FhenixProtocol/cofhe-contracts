@@ -17,6 +17,11 @@ import {ITaskManagerErrors, ITaskManagerEvents, TMCommon} from "./TaskManagerTyp
 error InvalidBytesLength(uint256 got, uint256 expected);
 error OnlyOwnerAllowed(address caller);
 
+/// @dev Every non-private function is `public virtual` so that a test double can inherit this
+///      contract, override an entry point, call `super` and add its own work after it (the SDK
+///      mocks store a plaintext next to each handle this way). `public` rather than `external`
+///      because `super` cannot reach an external function. Neither keyword changes the compiled
+///      bytecode: a build with them is byte-identical to one without.
 contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, Initializable, UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable {
     // ---------------------------------------------------------------------------------------
     // Roles. Splitting `onlyOwner` into capabilities limits *who has to hold* each key, not how
@@ -70,7 +75,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
      * @param initialDelay  Initial delay for the default admin transfer.
      */
     function initialize(
-        address initialAdmin, uint48 initialDelay) public initializer {
+        address initialAdmin, uint48 initialDelay) public virtual initializer {
         __AccessControlDefaultAdminRules_init(initialDelay, initialAdmin);
         __UUPSUpgradeable_init();
         initialized = true;
@@ -94,7 +99,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     /// @param initialAdmin  Address receiving DEFAULT_ADMIN_ROLE and the operational roles.
     /// @param initialDelay  Delay enforced on subsequent default-admin transfers.
     /// @custom:oz-upgrades-validate-as-initializer
-    function initializeV2(address initialAdmin, uint48 initialDelay) public reinitializer(2) {
+    function initializeV2(address initialAdmin, uint48 initialDelay) public virtual reinitializer(2) {
         LegacyOwnable.requireLegacyOwner(msg.sender);
         __AccessControlDefaultAdminRules_init(initialDelay, initialAdmin);
 
@@ -129,7 +134,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         if (decryptResultSigner == address(0)) decryptResultSigner = address(1);
     }
 
-    function setSecurityZones(int32 minSZ, int32 maxSZ) external onlyRole(SECURITY_ZONE_MANAGER_ROLE) {
+    function setSecurityZones(int32 minSZ, int32 maxSZ) public virtual onlyRole(SECURITY_ZONE_MANAGER_ROLE) {
         _setSecurityZones(minSZ, maxSZ);
     }
 
@@ -145,22 +150,22 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         securityZoneMax = newMax;
     }
 
-    function isInitialized() public view returns (bool) {
+    function isInitialized() public virtual view returns (bool) {
         return initialized;
     }
 
-    function getVersion() public view returns (uint8) {
+    function getVersion() public virtual view returns (uint8) {
         return version;
     }
 
-    function incVersion() public onlyRole(UPGRADER_ROLE) {
+    function incVersion() public virtual onlyRole(UPGRADER_ROLE) {
         version++;
         emit VersionIncremented(version);
     }
 
     function _authorizeUpgrade(
         address newImplementation
-    ) internal override onlyRole(UPGRADER_ROLE) {}
+    ) internal virtual override onlyRole(UPGRADER_ROLE) {}
 
     // Errors
     // Returned when the handle is not allowed in the ACL for the account.
@@ -236,27 +241,27 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         }
     }
 
-    function enable() external onlyRole(PAUSER_ROLE) {
+    function enable() public virtual onlyRole(PAUSER_ROLE) {
         isEnabled = true;
         emit EnabledSet(true);
     }
 
-    function disable() external onlyRole(PAUSER_ROLE) {
+    function disable() public virtual onlyRole(PAUSER_ROLE) {
         isEnabled = false;
         emit EnabledSet(false);
     }
 
-    function enableAccessList() external onlyRole(ACCESS_LIST_MANAGER_ROLE) {
+    function enableAccessList() public virtual onlyRole(ACCESS_LIST_MANAGER_ROLE) {
         accessListEnabled = true;
         emit AccessListEnabledSet(true);
     }
 
-    function disableAccessList() external onlyRole(ACCESS_LIST_MANAGER_ROLE) {
+    function disableAccessList() public virtual onlyRole(ACCESS_LIST_MANAGER_ROLE) {
         accessListEnabled = false;
         emit AccessListEnabledSet(false);
     }
 
-    function addToAccessList(address[] calldata accounts) external onlyRole(ACCESS_LIST_MANAGER_ROLE) {
+    function addToAccessList(address[] calldata accounts) public virtual onlyRole(ACCESS_LIST_MANAGER_ROLE) {
         for (uint256 i = 0; i < accounts.length; i++) {
             if (accounts[i] == address(0)) {
                 revert InvalidAddress();
@@ -266,7 +271,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         }
     }
 
-    function removeFromAccessList(address[] calldata accounts) external onlyRole(ACCESS_LIST_MANAGER_ROLE) {
+    function removeFromAccessList(address[] calldata accounts) public virtual onlyRole(ACCESS_LIST_MANAGER_ROLE) {
         for (uint256 i = 0; i < accounts.length; i++) {
             if (accounts[i] == address(0)) {
                 revert InvalidAddress();
@@ -276,7 +281,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         }
     }
 
-    function setDenyList(address[] calldata accounts, bool denied) external onlyRole(ACCESS_LIST_MANAGER_ROLE) {
+    function setDenyList(address[] calldata accounts, bool denied) public virtual onlyRole(ACCESS_LIST_MANAGER_ROLE) {
         for (uint256 i = 0; i < accounts.length; i++) {
             if (accounts[i] == address(0)) {
                 revert InvalidAddress();
@@ -286,7 +291,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         }
     }
 
-    function createRandomTask(uint8 returnType, uint256 seed, int32 securityZone) external onlyIfEnabled onlyAccessListed returns (uint256) {
+    function createRandomTask(uint8 returnType, uint256 seed, int32 securityZone) public virtual onlyIfEnabled onlyAccessListed returns (uint256) {
         if (!TaskManagerLib.isValidType(returnType)) {
             revert UnsupportedType(returnType);
         }
@@ -311,7 +316,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         return ctHash;
     }
 
-    function _generateSeed(int32 securityZone) internal returns (uint256 seed) {
+    function _generateSeed(int32 securityZone) internal virtual returns (uint256 seed) {
         seed = uint256(
             keccak256(abi.encodePacked(blockhash(block.number - 1), block.timestamp, randomCounter, block.chainid, securityZone))
         );
@@ -321,7 +326,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         }
     }
 
-    function createTask(uint8 returnType, FunctionId funcId, uint256[] calldata encryptedHashes, uint256[] calldata extraInputs) external onlyAccessListed returns (uint256) {
+    function createTask(uint8 returnType, FunctionId funcId, uint256[] calldata encryptedHashes, uint256[] calldata extraInputs) public virtual onlyAccessListed returns (uint256) {
         return TaskManagerLib.createTask(returnType, funcId, encryptedHashes, extraInputs, acl, securityZoneMin, securityZoneMax, isEnabled);
     }
 
@@ -334,7 +339,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         uint256 ctHash,
         uint256 result,
         bytes calldata signature
-    ) external onlyIfEnabled {
+    ) public virtual onlyIfEnabled {
         _verifyDecryptResult(ctHash, result, signature, true);
         plaintextsStorage.storeResult(ctHash, result);
         emit DecryptionResult(ctHash, result, msg.sender);
@@ -346,7 +351,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         uint256[] calldata ctHashes,
         uint256[] calldata results,
         bytes[] calldata signatures
-    ) external onlyIfEnabled {
+    ) public virtual onlyIfEnabled {
         uint256 length = ctHashes.length;
         if (results.length != length || signatures.length != length) revert LengthMismatch();
 
@@ -364,7 +369,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         uint256 ctHash,
         uint256 result,
         bytes calldata signature
-    ) external view returns (bool) {
+    ) public virtual view returns (bool) {
         return _verifyDecryptResult(ctHash, result, signature, true);
     }
 
@@ -375,7 +380,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         uint256 ctHash,
         uint256 result,
         bytes calldata signature
-    ) external view returns (bool) {
+    ) public virtual view returns (bool) {
         return _verifyDecryptResult(ctHash, result, signature, false);
     }
 
@@ -385,7 +390,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         uint256[] calldata ctHashes,
         uint256[] calldata results,
         bytes[] calldata signatures
-    ) external view returns (bool) {
+    ) public virtual view returns (bool) {
         uint256 length = ctHashes.length;
         if (results.length != length || signatures.length != length) revert LengthMismatch();
 
@@ -401,7 +406,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         uint256[] calldata ctHashes,
         uint256[] calldata results,
         bytes[] calldata signatures
-    ) external view returns (bool[] memory) {
+    ) public virtual view returns (bool[] memory) {
         uint256 length = ctHashes.length;
         if (results.length != length || signatures.length != length) revert LengthMismatch();
 
@@ -422,11 +427,11 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     }
 
     // slither-disable-next-line unused-return
-    function getDecryptResultSafe(uint256 ctHash) external view returns (uint256, bool) {
+    function getDecryptResultSafe(uint256 ctHash) public virtual view returns (uint256, bool) {
         return plaintextsStorage.getResult(ctHash);
     }
 
-    function getDecryptResult(uint256 ctHash) external view returns (uint256) {
+    function getDecryptResult(uint256 ctHash) public virtual view returns (uint256) {
         (uint256 result, bool hadResult) = plaintextsStorage.getResult(ctHash);
         if (!hadResult) {
             revert DecryptionResultNotReady(ctHash);
@@ -455,41 +460,41 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         UnsignedEncryptedInput[] calldata inputs,
         address sender,
         bytes calldata signature
-    ) external onlyAccessListed returns (uint256[] memory) {
+    ) public virtual onlyAccessListed returns (uint256[] memory) {
         return TaskManagerLib.batchVerifyInputs(inputs, sender, signature, verifierSigner, securityZoneMin, securityZoneMax, acl);
     }
 
-    function allow(uint256 ctHash, address account) external {
+    function allow(uint256 ctHash, address account) public virtual {
         acl.allow(ctHash, account, msg.sender);
     }
 
-    function allowGlobal(uint256 ctHash) external {
+    function allowGlobal(uint256 ctHash) public virtual {
         acl.allowGlobal(ctHash, msg.sender);
     }
 
-    function allowTransient(uint256 ctHash, address account) external {
+    function allowTransient(uint256 ctHash, address account) public virtual {
         acl.allowTransient(ctHash, account, msg.sender);
     }
 
-    function shareCtHash(uint256 ctHash, address receiver) external {
+    function shareCtHash(uint256 ctHash, address receiver) public virtual {
         acl.shareCtHash(ctHash, msg.sender, receiver);
     }
 
-    function receiveCtHash(uint256 ctHash, address expectedSharer) external {
+    function receiveCtHash(uint256 ctHash, address expectedSharer) public virtual {
         acl.receiveCtHash(ctHash, expectedSharer, msg.sender);
     }
 
-    function allowForDecryption(uint256 ctHash) external {
+    function allowForDecryption(uint256 ctHash) public virtual {
         uint256[] memory hashes = new uint256[](1);
         hashes[0] = ctHash;
         acl.allowForDecryption(hashes, msg.sender);
     }
 
-    function isAllowed(uint256 ctHash, address account) external view returns (bool) {
+    function isAllowed(uint256 ctHash, address account) public virtual view returns (bool) {
         return acl.isAllowed(ctHash, account);
     }
 
-    function isPubliclyAllowed(uint256 ctHash) external view returns (bool) {
+    function isPubliclyAllowed(uint256 ctHash) public virtual view returns (bool) {
         return acl.globalAllowed(ctHash);
     }
 
@@ -498,7 +503,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     ///         encrypted inputs; `address(0)` skips input verification entirely (debug mode,
     ///         see `verifyInput`). Grant only to whoever holds DEFAULT_ADMIN_ROLE.
     /// @param signer The new signer address (address(0) disables verification)
-    function setVerifierSigner(address signer) external onlyRole(VERIFIER_SIGNER_MANAGER_ROLE) {
+    function setVerifierSigner(address signer) public virtual onlyRole(VERIFIER_SIGNER_MANAGER_ROLE) {
         address oldSigner = verifierSigner;
         verifierSigner = signer;
         emit VerifierSignerChanged(oldSigner, signer);
@@ -511,17 +516,17 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     ///         scripts refuse to set zero on non-local networks. Grant only to whoever holds
     ///         DEFAULT_ADMIN_ROLE.
     /// @param signer The new signer address (address(0) disables verification)
-    function setDecryptResultSigner(address signer) external onlyRole(DECRYPT_SIGNER_MANAGER_ROLE) {
+    function setDecryptResultSigner(address signer) public virtual onlyRole(DECRYPT_SIGNER_MANAGER_ROLE) {
         address oldSigner = decryptResultSigner;
         decryptResultSigner = signer;
         emit DecryptResultSignerChanged(oldSigner, signer);
     }
 
-    function setSecurityZoneMax(int32 securityZone) external onlyRole(SECURITY_ZONE_MANAGER_ROLE) {
+    function setSecurityZoneMax(int32 securityZone) public virtual onlyRole(SECURITY_ZONE_MANAGER_ROLE) {
         _setSecurityZones(securityZoneMin, securityZone);
     }
 
-    function setSecurityZoneMin(int32 securityZone) external onlyRole(SECURITY_ZONE_MANAGER_ROLE) {
+    function setSecurityZoneMin(int32 securityZone) public virtual onlyRole(SECURITY_ZONE_MANAGER_ROLE) {
         _setSecurityZones(securityZone, securityZoneMax);
     }
 
@@ -531,7 +536,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     ///         access to every ciphertext - no implementation upgrade required. Grant
     ///         CONFIG_MANAGER_ROLE only to whoever holds DEFAULT_ADMIN_ROLE.
     /// @param _aclAddress The ACL contract address
-    function setACLContract(address _aclAddress) external onlyRole(CONFIG_MANAGER_ROLE) {
+    function setACLContract(address _aclAddress) public virtual onlyRole(CONFIG_MANAGER_ROLE) {
         if (_aclAddress == address(0)) {
             revert InvalidAddress();
         }
@@ -544,7 +549,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     ///         from here, so a storage contract that returns attacker-chosen values yields
     ///         arbitrary plaintext for any handle.
     /// @param _plaintextsStorageAddress The PlaintextsStorage contract address
-    function setPlaintextsStorage(address _plaintextsStorageAddress) external onlyRole(CONFIG_MANAGER_ROLE) {
+    function setPlaintextsStorage(address _plaintextsStorageAddress) public virtual onlyRole(CONFIG_MANAGER_ROLE) {
         if (_plaintextsStorageAddress == address(0)) {
             revert InvalidAddress();
         }
@@ -553,7 +558,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     }
 
     /// @notice ACP scope-checked access, forwarded to the ACL.
-    function isAllowedWithPermission(ACP memory acp, uint256 handle) public view returns (bool) {
+    function isAllowedWithPermission(ACP memory acp, uint256 handle) public virtual view returns (bool) {
         return acl.isAllowedWithPermission(acp, handle);
     }
 }
