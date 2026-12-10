@@ -23,17 +23,18 @@ function requireEnv(name: string): string {
 
 /**
  * Reads handles from a file: one per line, decimal or 0x-hex, in the first comma-separated column.
- * Blank lines, `#` comments and a non-numeric header line are skipped. The list is not part of this
- * repo, so a typo must fail loudly rather than revoke a different handle.
+ * Blank lines, `#` comments and a first line whose first column is exactly `handle` are skipped.
+ * Any other non-numeric line fails: a handle that is skipped stays usable, so a typo, even on the
+ * first line, must stop the task rather than revoke the rest without it.
  */
 function readHandles(path: string): bigint[] {
   const handles = new Set<bigint>();
-  const lines = fs.readFileSync(path, "utf8").split(/\r?\n/);
+  const lines = fs.readFileSync(path, "utf8").replace(/^﻿/, "").split(/\r?\n/);
   lines.forEach((line, index) => {
     const field = line.split(",")[0].trim();
     if (field === "" || field.startsWith("#")) return;
+    if (index === 0 && field.toLowerCase() === "handle") return;
     if (!/^(0x[0-9a-fA-F]+|[0-9]+)$/.test(field)) {
-      if (index === 0) return;
       throw new Error(`${path}:${index + 1}: "${field}" is not a handle`);
     }
     const handle = BigInt(field);

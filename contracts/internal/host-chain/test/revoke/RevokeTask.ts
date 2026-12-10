@@ -112,6 +112,24 @@ describe("task:revokeHandles / task:unrevokeHandles (and *AsSafe)", function () 
     );
   });
 
+  it("refuses a malformed first line instead of taking it for a header", async function () {
+    const kept = fresh();
+    await expectRejection(
+      hre.run("task:revokeHandles", { file: writeList(["12ab", String(kept)]) }),
+      /handles\.csv:1: "12ab" is not a handle/,
+    );
+    expect(await acl.isRevoked(kept)).to.equal(false);
+  });
+
+  it("reads a file that starts with a UTF-8 byte order mark", async function () {
+    const a = fresh();
+    const b = fresh();
+    await hre.run("task:revokeHandles", { file: writeList([`﻿handle,reason`, `${a},x`]) });
+    await hre.run("task:revokeHandles", { file: writeList([`﻿${b}`]) });
+    expect(await acl.isRevoked(a)).to.equal(true);
+    expect(await acl.isRevoked(b)).to.equal(true);
+  });
+
   describe("after the handover", function () {
     before(async function () {
       this.timeout(300_000);
