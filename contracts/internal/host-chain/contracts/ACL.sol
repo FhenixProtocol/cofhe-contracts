@@ -17,6 +17,10 @@ import {PermissionedUpgradeable, ACP, SCOPE_GLOBAL, SCOPE_CONTRACT, SCOPE_HANDLE
 contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, PermissionedUpgradeable {
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
 
+    /// @notice May mark handles as revoked. Undoing a revoke needs DEFAULT_ADMIN_ROLE, so a
+    ///         leaked revoker key can freeze handles but never restore access to one.
+    bytes32 public constant HANDLE_REVOKER_ROLE = keccak256("HANDLE_REVOKER_ROLE");
+
     /// @dev Reserves the namespaces this contract used while it inherited Ownable2StepUpgradeable.
     ///      Already-deployed proxies still hold an owner there; keeping the declarations marks
     ///      that storage as taken so a later upgrade cannot silently reuse it.
@@ -58,6 +62,10 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
     /// @param actual   Sharer that actually created the share.
     error UnexpectedSharer(address expected, address actual);
 
+    /// @notice         Returned when a grant names a revoked handle.
+    /// @param handle   Handle.
+    error HandleRevoked(uint256 handle);
+
     /// @notice             Emitted when a list of handles is allowed for decryption.
     /// @param handlesList  List of handles allowed for decryption.
     event AllowedForDecryption(uint256[] handlesList);
@@ -83,6 +91,14 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
     /// @param newAddress       New address.
     event TaskManagerUpdated(address oldAddress, address newAddress);
 
+    /// @notice         Emitted when handles are revoked.
+    /// @param handles  Handles revoked by this call, including any that already were.
+    event HandlesRevoked(uint256[] handles);
+
+    /// @notice         Emitted when a revoke is undone.
+    /// @param handles  Handles un-revoked by this call.
+    event HandlesUnrevoked(uint256[] handles);
+
     /// @custom:storage-location erc7201:cofhe.storage.ACL
     struct ACLStorage {
         mapping(uint256 handle => bool isGlobal) globalHandles;
@@ -93,6 +109,10 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
         address defaultRevokerContract;
         address shareRegistry;
         address taskManager;
+        // A flag, not a cleared grant: persistent grants are keyed by account and cannot be
+        // enumerated, and transient grants are re-created on the fly, so only a per-handle deny
+        // stops both. The grants stay untouched, so unrevoke() restores them exactly.
+        mapping(uint256 handle => bool isRevoked) revoked;
     }
 
     /// @notice Name of the contract.
@@ -102,7 +122,7 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
     uint256 private constant MAJOR_VERSION = 0;
 
     /// @notice Minor version of the contract.
-    uint256 private constant MINOR_VERSION = 1;
+    uint256 private constant MINOR_VERSION = 2;
 
     /// @notice Patch version of the contract.
     uint256 private constant PATCH_VERSION = 0;
@@ -162,7 +182,8 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
             revert DirectAllowForbidden(msg.sender);
         }
 
-        if (!isAllowed(handle, requester)) {
+        _requireNotRevoked(handle);
+        if (!_isAllowedIgnoringRevoke(handle, requester)) {
             revert SenderNotAllowed(requester);
         }
 
@@ -181,12 +202,13 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
             revert DirectAllowForbidden(msg.sender);
         }
 
-        if (!isAllowed(handle, requester)) {
+        _requireNotRevoked(handle);
+        if (!_isAllowedIgnoringRevoke(handle, requester)) {
             revert SenderNotAllowed(requester);
         }
 
         ACLStorage storage $ = _getACLStorage();
-      
+
         $.globalHandles[handle] = true;
     }
 
@@ -204,7 +226,8 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
 
         for (uint256 k = 0; k < len; k++) {
             uint256 handle = handlesList[k];
-            if (!isAllowed(handle, requester)) {
+            _requireNotRevoked(handle);
+            if (!_isAllowedIgnoringRevoke(handle, requester)) {
                 revert SenderNotAllowed(requester);
             }
             $.allowedForDecryption[handle] = true;
@@ -226,7 +249,10 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
             revert DirectAllowForbidden(msg.sender);
         }
 
-        if (!isAllowed(handle, requester) && requester != _taskManager()) {
+        // Checked before the TaskManager waiver below: that waiver is how a replayed input
+        // would otherwise get access again.
+        _requireNotRevoked(handle);
+        if (!_isAllowedIgnoringRevoke(handle, requester) && requester != _taskManager()) {
             revert SenderNotAllowed(requester);
         }
 
@@ -256,7 +282,10 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
 
         for (uint256 k = 0; k < len; k++) {
             uint256 handle = handles[k];
-            if (!requesterIsTaskManager && !isAllowed(handle, requester)) {
+            // Not waived for the Task Manager: batchVerifyInputs grants through this path, so
+            // a revoked input that is submitted again must stop here.
+            _requireNotRevoked(handle);
+            if (!requesterIsTaskManager && !_isAllowedIgnoringRevoke(handle, requester)) {
                 revert SenderNotAllowed(requester);
             }
             _allowTransient(handle, account);
@@ -320,7 +349,8 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
             revert DirectAllowForbidden(msg.sender);
         }
 
-        if (!isAllowed(handle, sharer)) {
+        _requireNotRevoked(handle);
+        if (!_isAllowedIgnoringRevoke(handle, sharer)) {
             revert SenderNotAllowed(sharer);
         }
 
@@ -346,6 +376,9 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
             revert DirectAllowForbidden(msg.sender);
         }
 
+        // A share made before a revoke in the same transaction must not hand the handle on.
+        _requireNotRevoked(handle);
+
         bytes32 shareKey = _shareKey(handle, receiver);
         address sharer;
         assembly {
@@ -362,9 +395,9 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
         }
 
         // Unreachable today — a live slot implies a live sharer grant, since allowances are never
-        // revoked and cleanTransientStorage() drops slots and allowances together, so NotShared fires
+        // removed and cleanTransientStorage() drops slots and allowances together, so NotShared fires
         // first. Kept so decoupling those cannot silently return provenance without real access.
-        if (!isAllowed(handle, sharer)) {
+        if (!_isAllowedIgnoringRevoke(handle, sharer)) {
             revert SenderNotAllowed(sharer);
         }
     }
@@ -408,6 +441,7 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
     ) public view virtual returns (bool) {
         ACLStorage storage $ = _getACLStorage();
         return
+            !$.revoked[handle] &&
             $.persistedAllowedPairs[handle][account] &&
             $.persistedAllowedPairs[handle][contractAddress] &&
             $.delegates[account][delegatee][contractAddress];
@@ -421,12 +455,14 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
      * @return isAllowedTransient   Whether the account can access transiently the handle.
      */
     function allowedTransient(uint256 handle, address account) public view virtual returns (bool) {
-        bool isAllowedTransient;
+        return !_isRevoked(handle) && _allowedTransient(handle, account);
+    }
+
+    function _allowedTransient(uint256 handle, address account) private view returns (bool isAllowedTransient) {
         bytes32 key = keccak256(abi.encodePacked(handle, account));
         assembly {
             isAllowedTransient := tload(key)
         }
-        return isAllowedTransient;
     }
 
     /**
@@ -445,7 +481,14 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
      * @return isAllowed    Whether the account can access the handle.
      */
     function isAllowed(uint256 handle, address account) public view virtual returns (bool) {
-        return allowedTransient(handle, account) || persistAllowed(handle, account) || globalAllowed(handle);
+        return !_isRevoked(handle) && _isAllowedIgnoringRevoke(handle, account);
+    }
+
+    /// @dev isAllowed() without the revoke check, for callers that have already done it, so the
+    ///      flag is read once per call rather than once per grant kind.
+    function _isAllowedIgnoringRevoke(uint256 handle, address account) private view returns (bool) {
+        ACLStorage storage $ = _getACLStorage();
+        return _allowedTransient(handle, account) || $.persistedAllowedPairs[handle][account] || $.globalHandles[handle];
     }
 
     /**
@@ -455,7 +498,7 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
      */
     function isAllowedForDecryption(uint256 handle) public view virtual returns (bool) {
         ACLStorage storage $ = _getACLStorage();
-        return $.allowedForDecryption[handle];
+        return !$.revoked[handle] && $.allowedForDecryption[handle];
     }
 
     /**
@@ -466,7 +509,7 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
      */
     function persistAllowed(uint256 handle, address account) public view virtual returns (bool) {
         ACLStorage storage $ = _getACLStorage();
-        return $.persistedAllowedPairs[handle][account];
+        return !$.revoked[handle] && $.persistedAllowedPairs[handle][account];
     }
 
     /**
@@ -476,7 +519,56 @@ contract ACL is UUPSUpgradeable, AccessControlDefaultAdminRulesUpgradeable, Perm
      */
     function globalAllowed(uint256 handle) public view virtual returns (bool) {
         ACLStorage storage $ = _getACLStorage();
-        return $.globalHandles[handle];
+        return !$.revoked[handle] && $.globalHandles[handle];
+    }
+
+    /**
+     * @notice              Marks handles as revoked. A revoked handle fails every allow check and
+     *                      every grant, and the TaskManager refuses decrypt results for it.
+     * @dev                 Idempotent: a handle that is already revoked does not revert.
+     * @param handles       Handles to revoke.
+     */
+    function revoke(uint256[] calldata handles) external virtual onlyRole(HANDLE_REVOKER_ROLE) {
+        ACLStorage storage $ = _getACLStorage();
+        uint256 len = handles.length;
+        for (uint256 i = 0; i < len; i++) {
+            $.revoked[handles[i]] = true;
+        }
+        emit HandlesRevoked(handles);
+    }
+
+    /**
+     * @notice              Undoes a revoke. The grants the handles had before come back unchanged.
+     * @dev                 Recovery from a wrong revoke only, so it needs DEFAULT_ADMIN_ROLE and
+     *                      not HANDLE_REVOKER_ROLE.
+     * @param handles       Handles to un-revoke.
+     */
+    function unrevoke(uint256[] calldata handles) external virtual onlyRole(DEFAULT_ADMIN_ROLE) {
+        ACLStorage storage $ = _getACLStorage();
+        uint256 len = handles.length;
+        for (uint256 i = 0; i < len; i++) {
+            $.revoked[handles[i]] = false;
+        }
+        emit HandlesUnrevoked(handles);
+    }
+
+    /**
+     * @notice              Returns whether `handle` is revoked.
+     * @param handle        Handle.
+     * @return revoked      Whether the handle is revoked.
+     */
+    function isRevoked(uint256 handle) external view virtual returns (bool) {
+        return _isRevoked(handle);
+    }
+
+    function _isRevoked(uint256 handle) private view returns (bool) {
+        return _getACLStorage().revoked[handle];
+    }
+
+    function _requireNotRevoked(uint256 handle) private view {
+        if (_isRevoked(handle)) {
+            revert HandleRevoked(handle);
+        }
     }
 
     /**

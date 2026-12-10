@@ -45,6 +45,7 @@ const INTENDED_REJECTIONS: Record<string, string> = {
   "ct select euint32 labeled ebool": "ReturnTypeMismatch",
   "ct cast euint8->euint128 labeled euint8": "ReturnTypeMismatch",
   "ct trivial euint8 labeled euint64": "ReturnTypeMismatch",
+  "bvi disabled": "CofheIsUnavailable", // the kill switch now stops input verification too
 };
 const RESERVED_FUNCTION_IDS = [0, 1, 3, 5, 31]; // _0, _1, sealoutput, _5, _31
 for (const f of RESERVED_FUNCTION_IDS) for (const shape of ["binary euint32", "unary euint32", "no inputs"])

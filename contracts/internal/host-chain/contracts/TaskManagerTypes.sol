@@ -38,6 +38,8 @@ interface ITaskManagerErrors {
     error ReturnTypeMismatch(string operation, uint8 returnType, uint256 expected);
 
     error ACLNotAllowed(uint256 handle, address account);
+    /// @dev Same signature as ACL.HandleRevoked, so a revert from either contract decodes alike.
+    error HandleRevoked(uint256 handle);
 
     // OpenZeppelin ECDSA errors. ECDSA now runs in TaskManagerLib, so they are re-declared
     // here with the same signatures to keep them in TaskManager's ABI.
