@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **ACL handle revocation.** `revoke(handles)` (`HANDLE_REVOKER_ROLE`) makes a handle fail every ACL check and grant, and the TaskManager refuses its decrypt results; `unrevoke` needs the admin. `batchVerifyInputs` now stops when disabled. **Deployment Requirement:** upgrade ACL, then TaskManager.
+
 ### Changed
 - **FactoryRegistry tasks take the registry address as `--registry`.** `factory-registry.json` is gone: deployed addresses are kept with the other contracts of each chain, outside the repo. `task:deployFactoryRegistry` prints the new address and no longer refuses a second deploy. `task:revokeAccess` takes `--registry` as optional; without it, it removes each account from the TaskManager list by hand. An address with no code stops the task.
 

@@ -196,8 +196,8 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
     mapping(address aggregator => bool isActiveAggregator) public _aggregators;
 
     // Master kill-switch for coprocessor intake.
-    // When disabled, task creation (createTask, createRandomTask) and
-    // decrypt-result publishing revert.
+    // When disabled, task creation (createTask, createRandomTask), input verification
+    // (batchVerifyInputs) and decrypt-result publishing revert.
     bool public isEnabled;
 
     // Signer address for decrypt result verification (threshold network's signing key)
@@ -418,15 +418,30 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         bytes calldata signature,
         bool shouldRevert
     ) private view returns (bool) {
+        // Before the signer check, so it also holds when decryptResultSigner is address(0).
+        // Decrypt signatures never expire, so this is what stops one that was issued before
+        // the handle was revoked.
+        if (acl.isRevoked(ctHash)) {
+            if (shouldRevert) revert HandleRevoked(ctHash);
+            return false;
+        }
         return TaskManagerLib._verifyDecryptResult(ctHash, result, signature, shouldRevert, decryptResultSigner);
     }
 
+    /// @dev A revoked handle reads as not decrypted. The stored value is kept, so an unrevoke
+    ///      brings it back.
     // slither-disable-next-line unused-return
     function getDecryptResultSafe(uint256 ctHash) external view returns (uint256, bool) {
+        if (acl.isRevoked(ctHash)) {
+            return (0, false);
+        }
         return plaintextsStorage.getResult(ctHash);
     }
 
     function getDecryptResult(uint256 ctHash) external view returns (uint256) {
+        if (acl.isRevoked(ctHash)) {
+            revert HandleRevoked(ctHash);
+        }
         (uint256 result, bool hadResult) = plaintextsStorage.getResult(ctHash);
         if (!hadResult) {
             revert DecryptionResultNotReady(ctHash);
@@ -455,7 +470,7 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         UnsignedEncryptedInput[] calldata inputs,
         address sender,
         bytes calldata signature
-    ) external onlyAccessListed returns (uint256[] memory) {
+    ) external onlyIfEnabled onlyAccessListed returns (uint256[] memory) {
         return TaskManagerLib.batchVerifyInputs(inputs, sender, signature, verifierSigner, securityZoneMin, securityZoneMax, acl);
     }
 

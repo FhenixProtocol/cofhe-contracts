@@ -149,6 +149,17 @@
     "type": "error"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "handle",
+        "type": "uint256"
+      }
+    ],
+    "name": "HandleRevoked",
+    "type": "error"
+  },
+  {
     "inputs": [],
     "name": "InvalidAddress",
     "type": "error"
