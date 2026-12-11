@@ -8,7 +8,7 @@ import {IPermissionCustomIdValidator} from "./Permissioned.sol";
  *
  * Implements the unchanged revoker interface. Interprets a permission's
  * `revokerData` as its creation timestamp (populated by the SDK at permission
- * creation, backdated 60s for clock skew). Every SDK-created permission points
+ * creation with the latest block's timestamp). Every SDK-created permission points
  * here by default: no upfront contract call is needed — a permission is
  * revocable from birth.
  *
