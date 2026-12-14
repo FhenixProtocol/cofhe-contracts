@@ -133,10 +133,19 @@ contract TaskManager is ITaskManager, ITaskManagerErrors, ITaskManagerEvents, In
         _setSecurityZones(minSZ, maxSZ);
     }
 
-    /// @dev The single write path for the security zone bounds. Rejecting an inverted range here
-    ///      is what stops `setSecurityZones(10, 5)` from looking like an ordinary admin change
-    ///      while silently reverting every task intake that follows.
+    /// @dev The single write path for the security zone bounds. Handle metadata encodes the
+    ///      security zone in one signed byte (`int8(securityZone)` in `TMCommon.appendMetadata`),
+    ///      so bounds outside `[type(int8).min, type(int8).max]` are rejected to prevent distinct
+    ///      zones (e.g. `0` and `256`) from aliasing to the same handle. Rejecting an inverted
+    ///      range here also stops `setSecurityZones(10, 5)` from looking like an ordinary admin
+    ///      change while silently reverting every task intake that follows.
     function _setSecurityZones(int32 newMin, int32 newMax) private {
+        if (newMin < type(int8).min || newMin > type(int8).max) {
+            revert InvalidSecurityZone(newMin, type(int8).min, type(int8).max);
+        }
+        if (newMax < type(int8).min || newMax > type(int8).max) {
+            revert InvalidSecurityZone(newMax, type(int8).min, type(int8).max);
+        }
         if (newMin > newMax) {
             revert InvalidSecurityZone(newMin, newMin, newMax);
         }

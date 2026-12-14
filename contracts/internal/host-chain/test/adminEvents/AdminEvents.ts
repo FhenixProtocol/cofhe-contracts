@@ -79,6 +79,69 @@ describe("TaskManager admin change events", function () {
       .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone");
   });
 
+  it("accepts the full int8 metadata range (-128..127)", async function () {
+    await expect(taskManager.connect(admin).setSecurityZones(-128, 127))
+      .to.emit(taskManager, "SecurityZonesChanged")
+      .withArgs(BASELINE_MIN, BASELINE_MAX, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZones(-128, -128))
+      .to.emit(taskManager, "SecurityZonesChanged")
+      .withArgs(-128, 127, -128, -128);
+
+    await expect(taskManager.connect(admin).setSecurityZones(127, 127))
+      .to.emit(taskManager, "SecurityZonesChanged")
+      .withArgs(-128, -128, 127, 127);
+  });
+
+  it("rejects security zone bounds outside the int8 metadata range", async function () {
+    await expect(taskManager.connect(admin).setSecurityZones(0, 128))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(128, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZones(0, 256))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(256, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZones(-1, 255))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(255, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZones(-129, 0))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(-129, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZones(-256, 0))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(-256, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZoneMin(-129))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(-129, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZoneMax(128))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(128, -128, 127);
+
+    await expect(taskManager.connect(admin).setSecurityZoneMax(256))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(256, -128, 127);
+  });
+
+  it("prevents handle aliasing by rejecting out-of-range zones in createRandomTask", async function () {
+    const EUINT32 = 4;
+    const handleZero = await taskManager.connect(admin).createRandomTask.staticCall(EUINT32, 42, 0);
+    const handleNegOne = await taskManager.connect(admin).createRandomTask.staticCall(EUINT32, 42, -1);
+    expect(handleZero).to.not.equal(handleNegOne);
+
+    await expect(taskManager.connect(admin).createRandomTask(EUINT32, 42, 256))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(256, BASELINE_MIN, BASELINE_MAX);
+
+    await expect(taskManager.connect(admin).createRandomTask(EUINT32, 42, 255))
+      .to.be.revertedWithCustomError(taskManager, "InvalidSecurityZone")
+      .withArgs(255, BASELINE_MIN, BASELINE_MAX);
+  });
+
   it("announces the kill switch being thrown", async function () {
     await expect(taskManager.connect(admin).disable())
       .to.emit(taskManager, "EnabledSet")
