@@ -72,6 +72,15 @@ contract CommitmentRegistry is UUPSUpgradeable, AccessControlDefaultAdminRulesUp
     /// it was already committed under this version. `newlyPosted` is the count
     /// of handles that actually got written (i.e. `handles.length - skipped`).
     event CommitmentsPostedSafe(bytes32 indexed version, uint256 newlyPosted, uint256 skipped);
+    /// @notice Emitted by `postCommitmentsSafe` when a handle already committed
+    /// under this version is re-posted with a different `commitHash`. The stored
+    /// commitment is preserved and the entry still counts as skipped.
+    event CommitmentConflict(
+        bytes32 indexed version,
+        bytes32 indexed handle,
+        bytes32 existingHash,
+        bytes32 incomingHash
+    );
     event VersionStatusChanged(bytes32 indexed version, VersionStatus oldStatus, VersionStatus newStatus);
     event PosterAdded(address indexed poster);
     event PosterRemoved(address indexed poster);
@@ -148,11 +157,13 @@ contract CommitmentRegistry is UUPSUpgradeable, AccessControlDefaultAdminRulesUp
     }
 
     /// @notice Idempotent variant of `postCommitments`. Handles already committed
-    /// under this version are silently skipped instead of reverting the batch.
+    /// under this version are skipped instead of reverting the batch: identical
+    /// redeliveries are skipped silently, while a re-post with a different
+    /// `commitHash` preserves the stored commitment and emits `CommitmentConflict`.
     /// Useful for callers (e.g. blockchain-poster) where the same handle may
     /// arrive in multiple flushes due to deterministic FHE outputs or message
-    /// redeliveries — the on-chain end state is identical either way, and the
-    /// caller would rather make progress than roll back the whole batch.
+    /// redeliveries — the caller can keep making progress without rolling back
+    /// the whole batch, while conflicting re-posts remain visible on-chain.
     ///
     /// `ZeroCommitHash` and `LengthMismatch` still revert (those indicate caller
     /// bugs, not duplicates). `VersionNotActive`, `EmptyBatch` likewise.
@@ -178,13 +189,14 @@ contract CommitmentRegistry is UUPSUpgradeable, AccessControlDefaultAdminRulesUp
             bytes32 handle = handles[i];
             bytes32 commitHash = commitHashes[i];
             if (commitHash == bytes32(0)) revert ZeroCommitHash(handle);
-            if (versionMap[handle] == bytes32(0)) {
+            bytes32 existing = versionMap[handle];
+            if (existing == bytes32(0)) {
                 versionMap[handle] = commitHash;
                 $.handlesByVersion[version].push(handle);
                 unchecked { ++newlyPosted; }
+            } else if (existing != commitHash) {
+                emit CommitmentConflict(version, handle, existing, commitHash);
             }
-            // else: handle already committed — silently skip. The desired end
-            // state (commitment recorded under (version, handle)) is unchanged.
             unchecked { ++i; }
         }
         emit CommitmentsPostedSafe(version, newlyPosted, len - newlyPosted);

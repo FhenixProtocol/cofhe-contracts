@@ -737,6 +737,75 @@ export function shouldBehaveLikeCommitmentRegistry(): void {
         .withArgs(this.otherAccount.address);
     });
 
+    it("should silently skip identical redeliveries without emitting CommitmentConflict", async function () {
+      const handle = randomBytes32();
+      const original = randomBytes32();
+      const registryAsPoster = this.registry.connect(this.poster);
+
+      await registryAsPoster.postCommitmentsSafe(VERSION_1, [handle], [original]);
+
+      await expect(
+        registryAsPoster.postCommitmentsSafe(VERSION_1, [handle], [original])
+      )
+        .to.emit(this.registry, "CommitmentsPostedSafe")
+        .withArgs(VERSION_1, 0, 1)
+        .and.to.not.emit(this.registry, "CommitmentConflict");
+
+      expect(await this.registry.getCommitment(VERSION_1, handle)).to.equal(original);
+      expect(await this.registry.getSize(VERSION_1)).to.equal(1);
+    });
+
+    it("should emit CommitmentConflict and preserve stored hash on conflicting re-post", async function () {
+      const handle = randomBytes32();
+      const original = randomBytes32();
+      const conflicting = randomBytes32();
+      const registryAsPoster = this.registry.connect(this.poster);
+
+      await registryAsPoster.postCommitmentsSafe(VERSION_1, [handle], [original]);
+
+      // Re-post same handle with a different commit hash — should NOT revert,
+      // should NOT overwrite the original, and should surface the conflict.
+      await expect(
+        registryAsPoster.postCommitmentsSafe(VERSION_1, [handle], [conflicting])
+      )
+        .to.emit(this.registry, "CommitmentConflict")
+        .withArgs(VERSION_1, handle, original, conflicting)
+        .and.to.emit(this.registry, "CommitmentsPostedSafe")
+        .withArgs(VERSION_1, 0, 1);
+
+      expect(await this.registry.getCommitment(VERSION_1, handle)).to.equal(original);
+      expect(await this.registry.getSize(VERSION_1)).to.equal(1);
+    });
+
+    it("should emit CommitmentConflict for intra-batch conflicting duplicates only", async function () {
+      const handle = randomBytes32();
+      const original = randomBytes32();
+      const conflicting = randomBytes32();
+      const registryAsPoster = this.registry.connect(this.poster);
+
+      const tx = await registryAsPoster.postCommitmentsSafe(
+        VERSION_1,
+        [handle, handle, handle],
+        [original, original, conflicting]
+      );
+      await expect(tx)
+        .to.emit(this.registry, "CommitmentConflict")
+        .withArgs(VERSION_1, handle, original, conflicting)
+        .and.to.emit(this.registry, "CommitmentsPostedSafe")
+        .withArgs(VERSION_1, 1, 2);
+
+      const receipt = await tx.wait();
+      const conflictLogs = receipt.logs.filter((log: any) => {
+        try {
+          return this.registry.interface.parseLog(log)?.name === "CommitmentConflict";
+        } catch {
+          return false;
+        }
+      });
+      expect(conflictLogs.length).to.equal(1);
+      expect(await this.registry.getCommitment(VERSION_1, handle)).to.equal(original);
+    });
+
     it("should not double-count handles in handlesByVersion when re-posted", async function () {
       const handle = randomBytes32();
       const registryAsPoster = this.registry.connect(this.poster);
