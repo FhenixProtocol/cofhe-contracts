@@ -190,6 +190,9 @@ contract ACPShareRegistry is UUPSUpgradeable, AccessControlUpgradeable {
     ///         Scans at most `min(limit, MAX_SHARES_PAGE)` stored entries starting at `offset`,
     ///         returning the live (unexpired and unrevoked) ids and headers in that window plus
     ///         `nextOffset` (the next index to pass, or `sharesForCount(recipient)` once exhausted).
+    /// @dev `shareIdsFor` is an `EnumerableSet` whose `removeShare` uses swap-and-pop.
+    ///      Off-chain callers walking multiple pages should pin a consistent `blockTag`
+    ///      across requests so concurrent removals cannot shift unseen entries below `nextOffset`.
     function sharesForPage(
         address recipient,
         uint256 offset,
