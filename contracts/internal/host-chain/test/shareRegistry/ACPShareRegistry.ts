@@ -272,6 +272,98 @@ describe("ACPShareRegistry", function () {
     });
   });
 
+
+  describe("pagination (sharesForPage / sharesForCount / MAX_SHARES_PAGE)", function () {
+    it("caps sharesFor at MAX_SHARES_PAGE and enumerates all shares via sharesForPage", async function () {
+      const maxPage = Number(await registry.MAX_SHARES_PAGE());
+      expect(maxPage).to.equal(256);
+
+      const totalShares = maxPage + 5;
+      const expectedIds: string[] = [];
+      for (let i = 0; i < totalShares; i++) {
+        const acp = sampleAcp({ expiration: 4102444800n + BigInt(i) });
+        expectedIds.push(shareIdOf(acp));
+        await registry.connect(issuer).share(acp, "0x");
+      }
+
+      expect(await registry.sharesForCount(recipient.address)).to.equal(BigInt(totalShares));
+
+      // sharesFor stays bounded at MAX_SHARES_PAGE
+      const [cappedIds, cappedHeaders] = await registry.sharesFor(recipient.address);
+      expect(cappedIds).to.have.length(maxPage);
+      expect(cappedHeaders).to.have.length(maxPage);
+
+      // sharesForPage walks the full set using nextOffset (including clamping limit > MAX_SHARES_PAGE)
+      const collected: string[] = [];
+      let offset = 0n;
+      const total = await registry.sharesForCount(recipient.address);
+      while (offset < total) {
+        const [pageIds, pageHeaders, nextOffset] = await registry.sharesForPage(recipient.address, offset, 500n);
+        expect(pageIds.length).to.equal(pageHeaders.length);
+        expect(nextOffset).to.be.greaterThan(offset);
+        collected.push(...pageIds);
+        offset = nextOffset;
+      }
+
+      expect(offset).to.equal(total);
+      expect(collected).to.deep.equal(expectedIds);
+    });
+
+    it("handles boundary offsets and limits without reverting or overflowing", async function () {
+      const acp = sampleAcp();
+      await registry.connect(issuer).share(acp, "0x");
+
+      const [zIds, zHeaders, zNext] = await registry.sharesForPage(recipient.address, 0n, 0n);
+      expect(zIds).to.deep.equal([]);
+      expect(zHeaders).to.deep.equal([]);
+      expect(zNext).to.equal(0n);
+
+      const [oobIds, oobHeaders, oobNext] = await registry.sharesForPage(recipient.address, 1n, 10n);
+      expect(oobIds).to.deep.equal([]);
+      expect(oobHeaders).to.deep.equal([]);
+      expect(oobNext).to.equal(1n);
+
+      const [maxIds, maxHeaders, maxNext] = await registry.sharesForPage(
+        recipient.address,
+        ethers.MaxUint256,
+        ethers.MaxUint256,
+      );
+      expect(maxIds).to.deep.equal([]);
+      expect(maxHeaders).to.deep.equal([]);
+      expect(maxNext).to.equal(1n);
+    });
+
+    it("advances nextOffset across all-expired pages so valid shares behind spam remain discoverable", async function () {
+      const now = BigInt(await time.latest());
+      const expiredAt = now + 60n;
+
+      // 3 shares that will expire, followed by 1 valid share
+      for (let i = 0; i < 3; i++) {
+        await registry.connect(issuer).share(sampleAcp({ expiration: expiredAt + BigInt(i) }), "0x");
+      }
+      const validAcp = sampleAcp({ expiration: now + 3600n });
+      const validId = shareIdOf(validAcp);
+      await registry.connect(issuer).share(validAcp, "0x");
+
+      await time.increaseTo(expiredAt + 10n);
+
+      // Total stored count still includes dead entries
+      expect(await registry.sharesForCount(recipient.address)).to.equal(4n);
+
+      // First page of 3 scans only expired entries -> empty live arrays, but nextOffset advances to 3
+      const [p1Ids, p1Headers, next1] = await registry.sharesForPage(recipient.address, 0n, 3n);
+      expect(p1Ids).to.deep.equal([]);
+      expect(p1Headers).to.deep.equal([]);
+      expect(next1).to.equal(3n);
+
+      // Second page recovers the live share
+      const [p2Ids, p2Headers, next2] = await registry.sharesForPage(recipient.address, next1, 3n);
+      expect(p2Ids).to.deep.equal([validId]);
+      expect(p2Headers).to.have.length(1);
+      expect(next2).to.equal(4n);
+    });
+  });
+
   describe("gas", function () {
     // Not an assertion: prints what `share` costs here, for comparison with the payload-in-storage
     // version (297k at 1 ctHash, 434k at 7, 729k at 20, 2,545k at 100, measured with a proxy).

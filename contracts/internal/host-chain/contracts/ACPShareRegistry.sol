@@ -47,6 +47,9 @@ contract ACPShareRegistry is UUPSUpgradeable, AccessControlUpgradeable {
     /// @notice Role allowed to upgrade the implementation.
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
 
+    /// @notice Maximum number of stored share entries scanned in a single `sharesFor` / `sharesForPage` call.
+    uint256 public constant MAX_SHARES_PAGE = 256;
+
     /// @notice What storage keeps of a share: the fields `removeShare` and the validity
     ///         check read, and where to find the rest.
     /// @dev Packed into four slots; the two revoker slots stay zero for a share without
@@ -166,21 +169,58 @@ contract ACPShareRegistry is UUPSUpgradeable, AccessControlUpgradeable {
         emit ShareRemoved(recipient, issuer, shareId);
     }
 
-    /// @notice The importable shares addressed to `recipient` — unexpired and not revoked —
-    ///         as their ids and headers, index for index. Dead entries stay in storage until
-    ///         removed but are filtered here.
+    /// @notice Total number of share entries currently stored for `recipient`
+    ///         (including any expired or revoked entries not yet removed).
+    function sharesForCount(address recipient) external view returns (uint256) {
+        return _getStorage().shareIdsFor[recipient].length();
+    }
+
+    /// @notice Up to `MAX_SHARES_PAGE` stored share entries addressed to `recipient`,
+    ///         filtered to importable (unexpired and unrevoked) shares as ids and headers,
+    ///         index for index. Dead entries stay in storage until removed and are skipped here.
+    ///         For recipients with more than `MAX_SHARES_PAGE` stored entries, paginate with
+    ///         `sharesForPage` and `sharesForCount`.
     function sharesFor(
         address recipient
     ) external view returns (bytes32[] memory shareIds, ShareHeader[] memory headers) {
+        (shareIds, headers, ) = _sharesForSlice(recipient, 0, MAX_SHARES_PAGE);
+    }
+
+    /// @notice Paginated slice of importable shares addressed to `recipient`.
+    ///         Scans at most `min(limit, MAX_SHARES_PAGE)` stored entries starting at `offset`,
+    ///         returning the live (unexpired and unrevoked) ids and headers in that window plus
+    ///         `nextOffset` (the next index to pass, or `sharesForCount(recipient)` once exhausted).
+    function sharesForPage(
+        address recipient,
+        uint256 offset,
+        uint256 limit
+    ) external view returns (bytes32[] memory shareIds, ShareHeader[] memory headers, uint256 nextOffset) {
+        return _sharesForSlice(recipient, offset, limit);
+    }
+
+    function _sharesForSlice(
+        address recipient,
+        uint256 offset,
+        uint256 limit
+    ) private view returns (bytes32[] memory shareIds, ShareHeader[] memory headers, uint256 nextOffset) {
         ACPShareRegistryStorage storage $ = _getStorage();
         EnumerableSet.Bytes32Set storage ids = $.shareIdsFor[recipient];
-        uint256 len = ids.length();
+        uint256 total = ids.length();
 
-        // single pass: allocate for the maximum, fill with valid shares only
-        shareIds = new bytes32[](len);
-        headers = new ShareHeader[](len);
+        if (offset >= total || limit == 0) {
+            return (new bytes32[](0), new ShareHeader[](0), offset >= total ? total : offset);
+        }
+
+        uint256 effectiveLimit = limit > MAX_SHARES_PAGE ? MAX_SHARES_PAGE : limit;
+        uint256 remaining = total - offset;
+        uint256 window = effectiveLimit < remaining ? effectiveLimit : remaining;
+        uint256 end = offset + window;
+
+        // single pass: allocate for the window, fill with valid shares only
+        shareIds = new bytes32[](window);
+        headers = new ShareHeader[](window);
         uint256 live = 0;
-        for (uint256 i = 0; i < len; i++) {
+        for (uint256 i = offset; i < end; i++) {
             bytes32 shareId = ids.at(i);
             ShareHeader storage header = $.headers[shareId];
             if (_isValid(header)) {
@@ -191,12 +231,14 @@ contract ACPShareRegistry is UUPSUpgradeable, AccessControlUpgradeable {
         }
 
         // truncate the memory arrays' length to the live count (shrink-only)
-        if (live < len) {
+        if (live < window) {
             assembly {
                 mstore(shareIds, live)
                 mstore(headers, live)
             }
         }
+
+        nextOffset = end;
     }
 
     /// @notice The header of a single share (zeroed struct if unknown/removed).
